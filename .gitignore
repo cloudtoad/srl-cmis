@@ -1,0 +1,19 @@
+# Build & distribution artifacts
+dist/
+build/
+*.tar.gz
+*.rpm
+*.egg-info/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+
+# Capture & local scratch files
+*.pcap
+*.pcapng
+.DS_Store
+.env

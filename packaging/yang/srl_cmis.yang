@@ -1,0 +1,98 @@
+module srl_cmis {
+  yang-version 1.1;
+  namespace "urn:nokia.com:srlinux:cmis";
+  prefix srl-cmis;
+
+  import srl_nokia-interfaces {
+    prefix srl-ifs;
+  }
+
+  organization
+    "Nokia";
+  description
+    "Augments SR Linux interface configuration with OIF-CMIS 4.x/5.x
+     transceiver parameter entries and decoded operational state.";
+
+  revision 2026-12-14 {
+    description
+      "Initial 1.0.0 release.";
+  }
+
+  grouping cmis-interface-top {
+    list cmis {
+      key "entry";
+      must "starts-with(../srl-ifs:name, 'ethernet')" {
+        error-message "CMIS properties can only be configured on ethernet interfaces";
+      }
+      description
+        "Configure a CMIS field or register offset: '<page> <field|offset> <value> [bank=<0..3>] [set=<scs0|scs1>] [apply=<auto|immediate|dpinit|none>]'.";
+
+      leaf entry {
+        type string {
+          length "3..256";
+        }
+        description
+          "CMIS specification string in '<page> <field|offset> <value>' format.";
+      }
+
+      leaf valid {
+        config false;
+        type boolean;
+        description
+          "True when the entry passes CMIS validation and hardware execution.";
+      }
+      leaf status {
+        config false;
+        type string;
+        description
+          "Validation or execution status message.";
+      }
+      leaf resolved-page {
+        config false;
+        type string;
+        description
+          "Resolved CMIS page identifier and title.";
+      }
+      leaf resolved-target {
+        config false;
+        type string;
+        description
+          "Resolved CMIS field name or bitfield group.";
+      }
+      leaf register-location {
+        config false;
+        type string;
+        description
+          "Resolved CMIS page, byte offset, and bit range.";
+      }
+      leaf decoded-value {
+        config false;
+        type string;
+        description
+          "Decoded symbolic enum or physical unit value and encoded bytes.";
+      }
+      leaf i2c-bus {
+        config false;
+        type uint16;
+        description
+          "Resolved Linux I2C bus number for this transceiver interface.";
+      }
+      leaf-list rendered-command {
+        config false;
+        type string;
+        description
+          "Ordered sequence of CMIS I2C register operations.";
+      }
+      leaf-list execution-output {
+        config false;
+        type string;
+        description
+          "Execution output for each register operation.";
+      }
+    }
+  }
+
+  augment "/srl-ifs:interface" {
+    uses cmis-interface-top;
+  }
+}

@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run isolated stdlib unit test suite
+        run: python3 -I -m unittest discover -v -s tests
+
+      - name: Build offline .pyc and obfuscated distributions
+        run: |
+          python3 -I tools/build_dist.py --format pyc -o /tmp/dist-pyc
+          python3 -I tools/build_dist.py --format obfuscated -o /tmp/dist-obf

@@ -1,0 +1,18 @@
+cmis_agent:
+  path: /etc/opt/srlinux/cmis
+  launch-command: /opt/srlinux/python/virtual-env/bin/python3 /etc/opt/srlinux/cmis/cmis_ndk_agent.py
+  search-command: /opt/srlinux/python/virtual-env/bin/python3 /etc/opt/srlinux/cmis/cmis_ndk_agent.py
+  run-as-user: root
+  wait-for-config: No
+  failure-threshold: 3
+  failure-window: 600
+  failure-action: 'wait=10'
+  author: 'Nokia'
+  yang-modules:
+    names:
+      - "srl_cmis"
+    source-directories:
+      - "/etc/opt/srlinux/cmis/yang"
+      - "/opt/srlinux/models/iana"
+      - "/opt/srlinux/models/ietf"
+      - "/opt/srlinux/models/srl_nokia/models"

@@ -1,0 +1,1218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Inside sr_device_mgr — Nokia SR Linux I2C, PCA9548 Mux &amp; CMIS Architecture</title>
+  <meta name="description" content="Hardware &amp; NOS engineering guide to Nokia SR Linux sr_device_mgr (libsr_device_mgr_lib.so), Linux i2c-mux-pca954x topology, 7220 IXR port-to-bus tables, OIF-CMIS 0x50 paging, and 5-layer I2C bus arbitration." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23231f33'/%3E%3Cpath d='M6 22V10h4.5c2.8 0 4.5 1.4 4.5 3.7 0 1.7-.9 2.9-2.5 3.4L15.5 22h-3l-2.6-4.4H8.6V22H6zm2.6-6.5h1.9c1.2 0 1.9-.6 1.9-1.7s-.7-1.6-1.9-1.6H8.6v3.3zM18 10h8v2.3h-5.4v2.5h4.8v2.2h-4.8v2.7H26V22h-8V10z' fill='%23f0a04b'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" />
+  <style>
+    :root {
+      --bg: #fbfafc;
+      --surface: #ffffff;
+      --fg: #231f33;
+      --muted: #625d75;
+      --faint: #9b96ab;
+      --rule: #dedbe8;
+      --accent: #a85400;
+      --accent-soft: rgba(168, 84, 0, 0.10);
+      --ok: #1e7e34;
+      --code-bg: #f1eff6;
+      --font-body: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: "IBM Plex Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bg: #16141f;
+        --surface: #1d1a29;
+        --fg: #e9e6f2;
+        --muted: #a8a3bd;
+        --faint: #7d7894;
+        --rule: #35314b;
+        --accent: #f0a04b;
+        --accent-soft: rgba(240, 160, 75, 0.13);
+        --ok: #5dd38b;
+        --code-bg: #211e2e;
+        color-scheme: dark;
+      }
+    }
+    :root[data-theme="dark"] {
+      --bg: #16141f;
+      --surface: #1d1a29;
+      --fg: #e9e6f2;
+      --muted: #a8a3bd;
+      --faint: #7d7894;
+      --rule: #35314b;
+      --accent: #f0a04b;
+      --accent-soft: rgba(240, 160, 75, 0.13);
+      --ok: #5dd38b;
+      --code-bg: #211e2e;
+      color-scheme: dark;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: var(--font-body);
+      font-size: 16.5px;
+      line-height: 1.62;
+      padding: 40px max(18px, env(safe-area-inset-right, 0px)) 96px max(18px, env(safe-area-inset-left, 0px));
+    }
+    main {
+      max-width: 940px;
+      margin-inline: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 1.35em;
+    }
+    main > * { margin: 0; min-width: 0; }
+
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--rule);
+    }
+    .meta {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    .meta b { color: var(--accent); font-weight: 600; }
+
+    .theme-btn {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      padding: 5px 11px;
+      border-radius: 5px;
+      border: 1px solid var(--rule);
+      background: var(--surface);
+      color: var(--fg);
+      cursor: pointer;
+    }
+    .theme-btn:hover { border-color: var(--accent); color: var(--accent); }
+
+    h1 {
+      font-size: clamp(1.85rem, 4.4vw, 2.55rem);
+      line-height: 1.14;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      text-wrap: balance;
+    }
+    h2 {
+      font-size: 1.35rem;
+      line-height: 1.28;
+      font-weight: 600;
+      margin-top: 1.35em;
+      padding-top: 0.9em;
+      border-top: 1px solid var(--rule);
+      scroll-margin-top: 24px;
+    }
+    h3 { font-size: 1.04rem; font-weight: 600; margin-top: 0.6em; }
+    .lede { font-size: 1.08rem; color: var(--muted); max-width: 78ch; }
+    p { max-width: 76ch; }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.87em;
+      background: var(--code-bg);
+      padding: 0.08em 0.34em;
+      border-radius: 3px;
+    }
+    .pre-wrap { position: relative; }
+    pre {
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      line-height: 1.55;
+      background: var(--code-bg);
+      border: 1px solid var(--rule);
+      padding: 13px 16px;
+      border-radius: 5px;
+      overflow-x: auto;
+      margin: 0;
+    }
+    pre code { background: none; padding: 0; }
+    .copy-btn {
+      position: absolute;
+      top: 7px;
+      right: 8px;
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      padding: 3px 8px;
+      border: 1px solid var(--rule);
+      border-radius: 4px;
+      background: var(--surface);
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .copy-btn:hover { border-color: var(--accent); color: var(--accent); }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+      gap: 12px;
+    }
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: 6px;
+      padding: 12px 14px;
+    }
+    .kpi-lbl { font-family: var(--font-mono); font-size: 0.73rem; text-transform: uppercase; color: var(--muted); }
+    .kpi-val { font-family: var(--font-mono); font-size: 1.22rem; font-weight: 700; color: var(--accent); margin-top: 2px; }
+    .kpi-sub { font-size: 0.8rem; color: var(--muted); margin-top: 2px; }
+
+    aside.callout {
+      border: 1px solid var(--accent);
+      border-left-width: 6px;
+      border-radius: 5px;
+      background: var(--surface);
+      padding: 12px 16px;
+      font-size: 0.94rem;
+    }
+    aside.callout strong { color: var(--accent); }
+
+    figure {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin: 0.4em 0;
+    }
+    .scroll {
+      overflow-x: auto;
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: 6px;
+      padding: 10px;
+      position: relative;
+    }
+    .scroll.zoomable { cursor: zoom-in; }
+    .scroll svg { display: block; width: 100%; min-width: 740px; height: auto; }
+    figcaption { font-size: 0.86rem; color: var(--muted); font-family: var(--font-mono); }
+
+    svg text { font-family: var(--font-body); fill: var(--fg); }
+    svg .mono { font-family: var(--font-mono); }
+    svg .sub { fill: var(--muted); }
+    svg .acc-txt { fill: var(--accent); }
+    svg .box { fill: var(--surface); stroke: var(--fg); stroke-width: 1.5; }
+    svg .soft-box { fill: var(--code-bg); stroke: var(--rule); stroke-width: 1.4; }
+    svg .acc-box { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 2; }
+    svg .ink { stroke: var(--fg); stroke-width: 1.6; }
+    svg .muted-line { stroke: var(--muted); stroke-width: 1.5; }
+    svg .ghost { stroke: var(--faint); stroke-width: 1.5; stroke-dasharray: 5 5; }
+    svg .acc-line { stroke: var(--accent); stroke-width: 2.3; }
+    @keyframes flowDash { to { stroke-dashoffset: -24; } }
+    .flow-anim { stroke-dasharray: 6 6; animation: flowDash 0.9s linear infinite; }
+
+    /* Interactive Explorer & Simulator Controls */
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: 6px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .ctrl-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    select, .pill-btn {
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      padding: 6px 11px;
+      border-radius: 5px;
+      border: 1px solid var(--rule);
+      background: var(--bg);
+      color: var(--fg);
+      cursor: pointer;
+    }
+    .pill-btn[aria-selected="true"] {
+      background: var(--accent);
+      color: var(--bg);
+      border-color: var(--accent);
+      font-weight: 600;
+    }
+    .port-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(54px, 1fr));
+      gap: 6px;
+      padding: 10px;
+      background: var(--code-bg);
+      border: 1px solid var(--rule);
+      border-radius: 5px;
+    }
+    .port-btn {
+      font-family: var(--font-mono);
+      font-size: 0.73rem;
+      padding: 6px 3px;
+      border-radius: 4px;
+      border: 1px solid var(--rule);
+      background: var(--surface);
+      color: var(--fg);
+      cursor: pointer;
+      text-align: center;
+      line-height: 1.25;
+    }
+    .port-btn:hover { border-color: var(--accent); }
+    .port-btn[data-active="true"] {
+      background: var(--accent);
+      color: var(--bg);
+      border-color: var(--accent);
+      font-weight: 600;
+    }
+    .two-col {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 14px;
+    }
+    @media (min-width: 800px) {
+      .two-col { grid-template-columns: 1fr 1fr; }
+    }
+
+    .mem-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 10px;
+      border-radius: 4px;
+      border: 1px solid var(--rule);
+      background: var(--bg);
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+    }
+    .mem-row.hi {
+      border: 2px solid var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .tablewrap { overflow-x: auto; }
+    table { border-collapse: collapse; width: 100%; min-width: 640px; font-size: 0.88rem; line-height: 1.45; }
+    th, td { text-align: left; vertical-align: top; padding: 9px 12px 9px 0; border-bottom: 1px solid var(--rule); }
+    th { font-family: var(--font-mono); font-weight: 600; font-size: 0.74rem; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+
+    details.qa {
+      border: 1px solid var(--rule);
+      border-radius: 6px;
+      background: var(--surface);
+      overflow: hidden;
+    }
+    details.qa + details.qa { margin-top: 8px; }
+    details.qa > summary {
+      cursor: pointer;
+      list-style: none;
+      padding: 11px 15px;
+      font-weight: 600;
+      font-size: 0.95rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    details.qa > summary::-webkit-details-marker { display: none; }
+    details.qa > summary::after {
+      content: "+";
+      font-family: var(--font-mono);
+      color: var(--accent);
+      font-size: 1.1rem;
+    }
+    details.qa[open] > summary::after { content: "−"; }
+    details.qa > .qa-body {
+      padding: 0 15px 14px;
+      font-size: 0.92rem;
+      color: var(--muted);
+      border-top: 1px solid var(--rule);
+      padding-top: 10px;
+    }
+
+    /* Sticky Wide-Desktop TOC */
+    .page-toc { display: none; }
+    @media (min-width: 1420px) {
+      .page-toc {
+        display: block;
+        position: fixed;
+        top: 86px;
+        left: calc(50% + 495px);
+        width: 220px;
+        padding-left: 14px;
+        border-left: 1px solid var(--rule);
+        font-family: var(--font-mono);
+        font-size: 0.73rem;
+        line-height: 1.5;
+      }
+      .page-toc-title { text-transform: uppercase; letter-spacing: 0.06em; color: var(--faint); margin-bottom: 8px; font-weight: 600; }
+      .page-toc a { display: block; padding: 3px 0; color: var(--muted); text-decoration: none; }
+      .page-toc a:hover { color: var(--accent); }
+    }
+
+    /* Lightbox */
+    .zoom-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      background: rgba(14, 12, 22, 0.88);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      cursor: zoom-out;
+    }
+    .zoom-inner {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: 8px;
+      padding: 18px;
+      max-width: 96vw;
+      max-height: 92vh;
+      overflow: auto;
+      width: 1180px;
+    }
+    .zoom-inner svg { width: 100%; height: auto; }
+  </style>
+</head>
+<body>
+
+  <nav class="page-toc" aria-label="On this page">
+    <div class="page-toc-title">On This Page</div>
+    <a href="#daemon-arch">1. sr_device_mgr &amp; IDB</a>
+    <a href="#mux-tree">2. I2C Bus &amp; PCA9548 Muxes</a>
+    <a href="#wire-frames">3. Wire Framing &amp; PCAP</a>
+    <a href="#port-explorer">4. 7220 IXR Port Explorer</a>
+    <a href="#cmis-paging">5. CMIS 0x50 &amp; 0x7f Paging</a>
+    <a href="#arbitration">6. 5-Layer Bus Arbitration</a>
+    <a href="#eng-review">7. Engineering Review Q&amp;A</a>
+  </nav>
+
+  <main>
+    <div class="topbar">
+      <div class="meta"><b>srl-cmis 1.0</b> &bull; SR Linux Hardware Architecture &bull; libsr_device_mgr_lib.so</div>
+      <button type="button" id="theme-toggle" class="theme-btn">Toggle Light / Dark</button>
+    </div>
+
+    <h1>Inside <code>sr_device_mgr</code>: I2C Bus Topology, <code>PCA9548</code> Multiplexers &amp; Safe CMIS Arbitration</h1>
+    <p class="lede">
+      A hardware-level engineering reference documenting how Nokia SR Linux owns board-level I2C buses inside
+      <code>/opt/srlinux/lib/libsr_device_mgr_lib.so</code>, how the Linux kernel virtualizes cascaded
+      <code>PCA9548A</code> switches into per-port <code>/dev/i2c-N</code> devices, and how external tooling
+      (<code>cmis_ndk_agent</code>, <code>cmis.py</code>, <code>i2cshark.py</code>) co-exists with
+      <code>sr_device_mgr</code> polling without electrical, mux, or CMIS <code>PageSelect (0x7f)</code> collisions.
+    </p>
+
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-lbl">Standard DDM Poller</div>
+        <div class="kpi-val">60.0 s</div>
+        <div class="kpi-sub"><code>DdmPoller::Poller</code> (<code>0xdf84757ff</code> ns), drained in 1.0 s slices</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-lbl">400ZR / DCO Poller</div>
+        <div class="kpi-val">30.0 s</div>
+        <div class="kpi-sub"><code>TransceiverMgr::GetTunableStats</code> (<code>0x6fc23abff</code> ns)</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-lbl">Mux Channel Lock</div>
+        <div class="kpi-val">Kernel Mutex</div>
+        <div class="kpi-sub"><code>i2c_lock_bus(..., I2C_LOCK_ROOT_ADAPTER)</code> per <code>ioctl</code></div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-lbl">0x7f Paging Guard</div>
+        <div class="kpi-val">100ms + &plusmn;2.0s</div>
+        <div class="kpi-sub">Isolated <code>tracefs</code> live busy + auto 30s/60s phase lock</div>
+      </div>
+    </div>
+
+    <!-- SECTION 1 -->
+    <h2 id="daemon-arch">1. <code>sr_device_mgr</code> Internal Architecture &amp; IDB Boundary</h2>
+    <p>
+      In SR Linux, hardware peripheral I/O is strictly isolated inside a single process: <code>sr_device_mgr</code>
+      (backed by <code>/opt/srlinux/lib/libsr_device_mgr_lib.so</code>). Higher-layer daemons such as
+      <code>sr_chassis_mgr</code>, <code>sr_mgmt_server</code>, and <code>sr_cli</code> never open
+      <code>/dev/i2c-*</code> descriptors. Instead, they publish configuration intent into Nokia's ImMemory Database
+      (<strong>IDB</strong>) and subscribe to operational state tables published upward by <code>sr_device_mgr</code>.
+    </p>
+
+    <figure>
+      <div class="scroll zoomable" title="Click to zoom diagram">
+        <svg viewBox="0 0 960 445" role="img" aria-label="sr_device_mgr C++ architecture and IDB dataflow">
+          <defs>
+            <marker id="m-ink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--fg)" />
+            </marker>
+            <marker id="m-acc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)" />
+            </marker>
+          </defs>
+
+          <!-- Upper Daemons -->
+          <rect x="20" y="16" width="210" height="60" rx="5" class="box" />
+          <text x="125" y="39" text-anchor="middle" font-size="13" font-weight="700" class="mono">sr_chassis_mgr</text>
+          <text x="125" y="57" text-anchor="middle" font-size="12" class="sub">Port / Breakout / OpticalChannel</text>
+
+          <rect x="250" y="16" width="220" height="60" rx="5" class="box" />
+          <text x="360" y="39" text-anchor="middle" font-size="13" font-weight="700" class="mono">sr_mgmt_server (gNMI)</text>
+          <text x="360" y="57" text-anchor="middle" font-size="12" class="sub">YANG State &amp; unix://sr_grpc_server</text>
+
+          <rect x="490" y="16" width="210" height="60" rx="5" class="soft-box" />
+          <text x="595" y="39" text-anchor="middle" font-size="13" font-weight="600" class="mono">sr_idb_agent_cli</text>
+          <text x="595" y="57" text-anchor="middle" font-size="12" class="sub">Signed Debug-Token gRPC Only</text>
+
+          <rect x="724" y="16" width="216" height="60" rx="5" class="acc-box" />
+          <text x="832" y="39" text-anchor="middle" font-size="13" font-weight="700" class="mono acc-txt">cmis_ndk_agent + cmis.py</text>
+          <text x="832" y="57" text-anchor="middle" font-size="12" class="sub">NDK Commit + cmis.sock IPC</text>
+
+          <!-- IDB Bus -->
+          <rect x="20" y="98" width="680" height="36" rx="4" class="soft-box" />
+          <text x="360" y="121" text-anchor="middle" font-size="12" font-weight="600" class="mono">
+            IDB Bus: dev_mgr:transceiver_info &bull; dev_mgr:transceiver_monitor_info &bull; ChmgrTransceiver*Pb
+          </text>
+
+          <line x1="125" y1="76" x2="125" y2="96" class="ink" marker-end="url(#m-ink)" />
+          <line x1="360" y1="98" x2="360" y2="78" class="ink" marker-end="url(#m-ink)" />
+          <line x1="595" y1="76" x2="595" y2="96" class="ghost" marker-end="url(#m-ink)" />
+
+          <!-- sr_device_mgr Container -->
+          <rect x="20" y="156" width="680" height="192" rx="6" class="box" />
+          <text x="36" y="180" font-size="14" font-weight="700" class="mono">sr_device_mgr &mdash; srlinux::dev_mgr::MgrContainer</text>
+
+          <rect x="36" y="192" width="415" height="86" rx="4" class="soft-box" />
+          <text x="48" y="212" font-size="12.5" font-weight="700" class="mono">TransceiverMgr</text>
+          <text x="48" y="230" font-size="12" class="sub">&bull; DdmPoller::Poller (60s) + OneSecondPoller (1s batch slice)</text>
+          <text x="48" y="247" font-size="12" class="sub">&bull; GetTunableStats (30s DCO/400ZR) &bull; MonitorRxLos &bull; MonitorXceivers</text>
+          <text x="48" y="264" font-size="12" class="sub">&bull; FwMgr (CDB 9Fh..AFh) &bull; QsfpDdBreakout / Breakout800G / Breakout1600G</text>
+
+          <rect x="465" y="192" width="219" height="86" rx="4" class="soft-box" />
+          <text x="477" y="212" font-size="12.5" font-weight="700" class="mono">Chassis Peripheral Mgrs</text>
+          <text x="477" y="230" font-size="12" class="sub">&bull; FanMgr (Max31790 / Type1..7)</text>
+          <text x="477" y="247" font-size="12" class="sub">&bull; PsuMgr (Artesyn / Delta PMBus)</text>
+          <text x="477" y="264" font-size="12" class="sub">&bull; TempSensorMgr &bull; HotswapMgr</text>
+
+          <rect x="36" y="290" width="648" height="46" rx="4" class="soft-box" />
+          <text x="360" y="310" text-anchor="middle" font-size="12" font-weight="600" class="mono">
+            srlinux::platform::i2c &mdash; CmisTransceiverModule &rarr; TransceiverHwImpl::ReadEeprom / WriteEeprom
+          </text>
+          <text x="360" y="327" text-anchor="middle" font-size="12" class="sub mono">
+            LinuxCpuI2C (/dev/i2c-%u) &nbsp;|&nbsp; sysfs pcie_udb/ldb_fpga eeprom (IXR-H4) &nbsp;|&nbsp; FpgaI2C (Modular MMIO)
+          </text>
+
+          <!-- Co-Existing CMIS Worker -->
+          <rect x="724" y="156" width="216" height="192" rx="6" class="acc-box" />
+          <text x="832" y="180" text-anchor="middle" font-size="13" font-weight="700" class="mono acc-txt">CmisWorkerEngine</text>
+          <text x="738" y="203" font-size="12" class="sub">1. Single FIFO Worker Thread</text>
+          <text x="738" y="223" font-size="12" class="sub">2. tracefs 100ms live busy gate</text>
+          <text x="738" y="243" font-size="12" class="sub">3. Auto 30s/60s &plusmn;2.0s guard</text>
+          <text x="738" y="263" font-size="12" class="sub">4. Unpaged 00h:37/38 CDB check</text>
+          <text x="738" y="283" font-size="12" class="sub">5. Atomic [0x7e, bank, page]</text>
+          <text x="738" y="303" font-size="12" class="sub">6. Pre/Post 0x7f drift verify</text>
+          <text x="738" y="323" font-size="12" class="sub">7. Hot-swap &amp; Reset recovery</text>
+
+          <line x1="360" y1="134" x2="360" y2="154" class="ink" marker-end="url(#m-ink)" />
+          <line x1="832" y1="76" x2="832" y2="154" class="acc-line" marker-end="url(#m-acc)" />
+
+          <!-- Linux Kernel Bar -->
+          <rect x="20" y="374" width="920" height="56" rx="6" class="box" />
+          <text x="480" y="397" text-anchor="middle" font-size="13" font-weight="700" class="mono">
+            Linux Kernel: i2c-core + i2c-dev + i2c-mux-pca954x + tracefs (events/i2c &amp; events/smbus)
+          </text>
+          <text x="480" y="416" text-anchor="middle" font-size="12" class="sub">
+            Root-adapter rt_mutex (I2C_LOCK_ROOT_ADAPTER) serializes every ioctl &amp; PCA9548 mux select across processes
+          </text>
+
+          <line x1="360" y1="348" x2="360" y2="372" class="ink" marker-end="url(#m-ink)" />
+          <line x1="832" y1="348" x2="832" y2="372" class="acc-line" marker-end="url(#m-acc)" />
+        </svg>
+      </div>
+      <figcaption>Figure 1 &mdash; Control-plane separation between Nokia IDB, sr_device_mgr, cmis_ndk_agent, and Linux kernel i2c-core. (Click any diagram to zoom.)</figcaption>
+    </figure>
+
+    <aside class="callout">
+      <strong>Why not call <code>sr_device_mgr</code>'s internal debug RPCs?</strong>
+      <code>libsr_device_mgr_lib.so</code> registers <code>BringupCpuI2c</code> and <code>Transceiver::SffDbgPageWrite</code> on
+      <code>/srlinux.debug.CommonServices/ExecuteDebugCommand</code>, but that RPC requires a Nokia-signed debug token in production
+      and <code>SffDbgPageWrite(hw_port, page, offset, byte)</code> omits a <code>BankSelect (0x7e)</code> argument needed by 800G/breakout banks.
+    </aside>
+
+    <!-- SECTION 2 -->
+    <h2 id="mux-tree">2. Physical I2C Bus &amp; <code>PCA9548A</code> Multiplexer Tree</h2>
+    <p>
+      Every pluggable optical module (SFP28, QSFP28, QSFP-DD, OSFP) is hardwired by MSA/OIF standards to respond to the
+      exact same 7-bit I2C slave address: <strong><code>0x50</code></strong>. To address 32 to 128 front-panel ports without
+      address collisions, 7220 IXR motherboards place banks of 8-channel <strong>NXP <code>PCA9548A</code></strong> bidirectional
+      analog FET switches (at 7-bit addresses <code>0x70 .. 0x77</code>) between the CPU/CPLD SMBus controller and the optical cages.
+    </p>
+
+    <figure>
+      <div class="scroll zoomable" title="Click to zoom diagram">
+        <svg viewBox="0 0 960 395" role="img" aria-label="Physical I2C bus and PCA9548A multiplexer schematic">
+          <!-- Root Master -->
+          <rect x="20" y="130" width="190" height="130" rx="6" class="box" />
+          <text x="115" y="158" text-anchor="middle" font-size="13" font-weight="700">CPU / CPLD I2C Master</text>
+          <text x="115" y="178" text-anchor="middle" font-size="12" class="sub mono">Root Adapter (/dev/i2c-1)</text>
+          <text x="115" y="199" text-anchor="middle" font-size="12" class="sub">400 kHz Open-Drain</text>
+          <text x="115" y="217" text-anchor="middle" font-size="12" class="sub">3.3V Pull-Up on SDA/SCL</text>
+          <text x="115" y="239" text-anchor="middle" font-size="12" font-weight="600" class="mono acc-txt">rt_mutex: bus_lock</text>
+
+          <!-- Trunk -->
+          <line x1="210" y1="195" x2="320" y2="195" class="acc-line" />
+          <line x1="268" y1="56" x2="268" y2="334" class="ink" />
+
+          <!-- Non-muxed board peripherals -->
+          <line x1="268" y1="56" x2="320" y2="56" class="ink" />
+          <rect x="320" y="20" width="265" height="72" rx="5" class="soft-box" />
+          <text x="334" y="42" font-size="12.5" font-weight="700">Board Peripherals (Unique Addrs)</text>
+          <text x="334" y="60" font-size="12" class="sub mono">0x48..0x4F Temp &bull; 0x53 SysEEPROM</text>
+          <text x="334" y="77" font-size="12" class="sub mono">0x58..0x5B PSU PMBus &bull; MAX31790 Fan</text>
+
+          <!-- Active PCA9548A #0 -->
+          <line x1="268" y1="175" x2="320" y2="175" class="acc-line" />
+          <rect x="320" y="114" width="230" height="126" rx="6" class="acc-box" />
+          <text x="435" y="137" text-anchor="middle" font-size="13" font-weight="700" class="mono acc-txt">PCA9548A Mux #0 (0x70)</text>
+          <text x="435" y="155" text-anchor="middle" font-size="12" class="mono">8-Bit Pass-Gate Switch</text>
+          <text x="435" y="175" text-anchor="middle" font-size="12" class="sub mono">CH0 (0x01) &rarr; /dev/i2c-14 (OPEN)</text>
+          <text x="435" y="193" text-anchor="middle" font-size="12" font-weight="600" class="mono acc-txt">CH5 (0x20) &rarr; /dev/i2c-19 [CLOSED]</text>
+          <text x="435" y="211" text-anchor="middle" font-size="12" class="sub mono">CH7 (0x80) &rarr; /dev/i2c-21 (OPEN)</text>
+          <text x="435" y="228" text-anchor="middle" font-size="11.5" class="sub">Managed by kernel i2c-mux-pca954x</text>
+
+          <!-- Additional Muxes -->
+          <line x1="268" y1="334" x2="320" y2="334" class="ink" />
+          <rect x="320" y="296" width="230" height="76" rx="5" class="soft-box" />
+          <text x="435" y="320" text-anchor="middle" font-size="13" font-weight="600" class="mono">PCA9548A Muxes #1 .. #7</text>
+          <text x="435" y="339" text-anchor="middle" font-size="12" class="sub mono">Addrs: 0x71 .. 0x77 (8 ch each)</text>
+          <text x="435" y="357" text-anchor="middle" font-size="12" class="sub">Virtualizes /dev/i2c-22 .. /dev/i2c-79+</text>
+
+          <!-- Downstream Cages -->
+          <line x1="550" y1="142" x2="648" y2="82" class="ghost" />
+          <rect x="648" y="42" width="292" height="76" rx="5" class="soft-box" />
+          <text x="662" y="64" font-size="12.5" font-weight="600" class="mono">ethernet-1/1 (/dev/i2c-14)</text>
+          <text x="662" y="83" font-size="12" class="sub mono">QSFP-DD800 &bull; Slave Addr = 0x50</text>
+          <text x="662" y="101" font-size="12" class="sub">FET gate open &mdash; sees idle high SDA/SCL</text>
+
+          <line x1="550" y1="190" x2="648" y2="190" class="acc-line flow-anim" />
+          <rect x="648" y="138" width="292" height="106" rx="6" class="acc-box" />
+          <text x="662" y="161" font-size="13" font-weight="700" class="mono acc-txt">ethernet-1/4 (/dev/i2c-19) [SELECTED]</text>
+          <text x="662" y="181" font-size="12" class="mono">QSFP-DD 400ZR &bull; Slave Addr = 0x50</text>
+          <text x="662" y="200" font-size="12" class="sub">CMIS DSP/MCU: Lower 00-7F | Upper 80-FF</text>
+          <text x="662" y="220" font-size="12" class="sub mono">CPLD Pins: ModPrsL | IntL | ResetL | LPMode</text>
+
+          <line x1="550" y1="216" x2="648" y2="300" class="ghost" />
+          <rect x="648" y="266" width="292" height="76" rx="5" class="soft-box" />
+          <text x="662" y="288" font-size="12.5" font-weight="600" class="mono">ethernet-1/36 (/dev/i2c-21)</text>
+          <text x="662" y="307" font-size="12" class="sub mono">QSFP-DD800 &bull; Slave Addr = 0x50</text>
+          <text x="662" y="325" font-size="12" class="sub">FET gate open &mdash; sees idle high SDA/SCL</text>
+        </svg>
+      </div>
+      <figcaption>Figure 2 &mdash; How Linux i2c-mux-pca954x isolates identical 0x50 transceiver slaves onto dedicated /dev/i2c-N nodes.</figcaption>
+    </figure>
+
+    <!-- SECTION 3: Wire-Level Framing & PCAP -->
+    <h2 id="wire-frames">3. Wire-Level I2C Framing, Atomic <code>0x7e..0x7f</code> Block Select &amp; Wireshark <code>DLT=209</code></h2>
+    <p>
+      Two low-level wire behaviors affect custom I2C tools on CMIS modules:
+      (1) <code>PCA9548A</code> muxes have <strong>no register sub-address</strong>—writing a single control byte
+      <code>1 &lt;&lt; channel</code> closes that pass-gate immediately; and
+      (2) OIF-CMIS 5.2 Annex B.2.5.3 requires multi-byte writes (such as atomic 2-byte
+      <code>[0x7e, bank, page]</code> bank+page selection) to run as a <strong>single <code>STOP</code>-terminated write frame</strong>,
+      never a <code>Repeated-START</code> write.
+    </p>
+
+    <figure>
+      <div class="scroll zoomable" title="Click to zoom diagram">
+        <svg viewBox="0 0 960 245" role="img" aria-label="I2C wire frame structure for PCA9548 select, CMIS atomic 0x7e-0x7f select, and Wireshark DLT 209">
+          <!-- Track 1: Kernel Mux Select + Atomic 0x7e/0x7f Write inside one root-locked ioctl -->
+          <text x="20" y="26" font-size="12.5" font-weight="700" class="mono">A. Physical SDA/SCL Wire Sequence inside ioctl(fd_19, I2C_SMBUS_I2C_BLOCK_DATA, reg=0x7e, [0x00, 0x10])</text>
+
+          <rect x="20" y="38" width="44" height="36" rx="4" class="soft-box" />
+          <text x="42" y="60" text-anchor="middle" font-size="12" font-weight="700" class="mono">S</text>
+
+          <rect x="70" y="38" width="128" height="36" rx="4" class="box" />
+          <text x="134" y="60" text-anchor="middle" font-size="12" class="mono">0x70&lt;&lt;1 | W (0xE0)</text>
+
+          <rect x="204" y="38" width="110" height="36" rx="4" class="box" />
+          <text x="259" y="60" text-anchor="middle" font-size="12" class="mono">Mask 0x20 (CH5)</text>
+
+          <rect x="320" y="38" width="44" height="36" rx="4" class="soft-box" />
+          <text x="342" y="60" text-anchor="middle" font-size="12" font-weight="700" class="mono">P</text>
+
+          <rect x="382" y="38" width="44" height="36" rx="4" class="soft-box" />
+          <text x="404" y="60" text-anchor="middle" font-size="12" font-weight="700" class="mono">S</text>
+
+          <rect x="432" y="38" width="132" height="36" rx="4" class="acc-box" />
+          <text x="498" y="60" text-anchor="middle" font-size="12" font-weight="600" class="mono acc-txt">0x50&lt;&lt;1 | W (0xA0)</text>
+
+          <rect x="570" y="38" width="102" height="36" rx="4" class="acc-box" />
+          <text x="621" y="60" text-anchor="middle" font-size="12" class="mono">Reg 0x7E</text>
+
+          <rect x="678" y="38" width="102" height="36" rx="4" class="acc-box" />
+          <text x="729" y="60" text-anchor="middle" font-size="12" class="mono">Bank 0x00</text>
+
+          <rect x="786" y="38" width="102" height="36" rx="4" class="acc-box" />
+          <text x="837" y="60" text-anchor="middle" font-size="12" class="mono">Page 0x10</text>
+
+          <rect x="894" y="38" width="46" height="36" rx="4" class="acc-box" />
+          <text x="917" y="60" text-anchor="middle" font-size="12" font-weight="700" class="mono acc-txt">P</text>
+
+          <line x1="20" y1="88" x2="940" y2="88" class="acc-line" />
+          <text x="480" y="106" text-anchor="middle" font-size="12" class="mono acc-txt">
+            &larr; Held continuously under kernel i2c_lock_bus(root_adapter, I2C_LOCK_ROOT_ADAPTER) &rarr;
+          </text>
+
+          <!-- Track 2: i2cshark.py LINKTYPE_I2C_LINUX (DLT=209) Wireshark Packet Layout -->
+          <text x="20" y="146" font-size="12.5" font-weight="700" class="mono">B. i2cshark.py Wireshark PCAP Packet Layout (LINKTYPE_I2C_LINUX / DLT = 209, packet-i2c.c)</text>
+
+          <rect x="20" y="158" width="145" height="44" rx="4" class="soft-box" />
+          <text x="92" y="177" text-anchor="middle" font-size="12" font-weight="600" class="mono">uint8 bus = 19</text>
+          <text x="92" y="194" text-anchor="middle" font-size="11.5" class="sub mono">bit7: is_event=0</text>
+
+          <rect x="171" y="158" width="115" height="44" rx="4" class="soft-box" />
+          <text x="228" y="177" text-anchor="middle" font-size="12" class="mono">uint8 pad = 0</text>
+          <text x="228" y="194" text-anchor="middle" font-size="11.5" class="sub mono">alignment</text>
+
+          <rect x="292" y="158" width="195" height="44" rx="4" class="soft-box" />
+          <text x="389" y="177" text-anchor="middle" font-size="12" font-weight="600" class="mono">be32 flags (I2C_FLAG_RD)</text>
+          <text x="389" y="194" text-anchor="middle" font-size="11.5" class="sub mono">6-Byte Pseudo-Header</text>
+
+          <rect x="495" y="158" width="215" height="44" rx="4" class="acc-box" />
+          <text x="602" y="177" text-anchor="middle" font-size="12" font-weight="600" class="mono acc-txt">(addr_7bit &lt;&lt; 1) | rw</text>
+          <text x="602" y="194" text-anchor="middle" font-size="11.5" class="sub mono">0xA0 Write / 0xA1 Read</text>
+
+          <rect x="716" y="158" width="224" height="44" rx="4" class="box" />
+          <text x="828" y="177" text-anchor="middle" font-size="12" font-weight="600" class="mono">Payload [0x7E, 0x00, 0x10 ...]</text>
+          <text x="828" y="194" text-anchor="middle" font-size="11.5" class="sub mono">Dissected in Wireshark &amp; CLI</text>
+
+          <text x="20" y="226" font-size="12" class="sub">
+            Note: Wireshark's dissect_i2c() shifts payload byte 0 right by 1 (tvb_get_uint8(0) &gt;&gt; 1), so i2cshark encodes 0x50 as wire byte 0xA0/0xA1.
+          </text>
+        </svg>
+      </div>
+      <figcaption>Figure 3 &mdash; Physical root-locked mux + CMIS block write framing (top) and Wireshark DLT=209 PCAP encapsulation (bottom).</figcaption>
+    </figure>
+
+    <!-- SECTION 4: Interactive 14-Platform Port Explorer -->
+    <h2 id="port-explorer">4. Interactive 7220 IXR Front-Panel &rarr; Mux &rarr; <code>/dev/i2c-N</code> Explorer (All 14 SKUs)</h2>
+    <p>
+      Front-panel port numbers do <strong>not</strong> map to I2C buses via a simple <code>base + port</code> formula—PCB layout
+      teams route top-row and bottom-row cages to whichever <code>PCA9548A</code> pin minimizes trace crossings (for example,
+      <code>7220 IXR-H5-64D</code> routes port <code>1&rarr;14</code>, port <code>33&rarr;16</code>, port <code>3&rarr;18</code>,
+      port <code>4&rarr;19</code>; <code>7220 IXR-D2L</code> swizzles pairs and uplinks across buses <code>10..67</code>).
+      All 14 tables below were extracted directly from <code>*Transceiver::i2c_channel_map_</code> in <code>libsr_device_mgr_lib.so</code>.
+    </p>
+
+    <div class="panel">
+      <div class="ctrl-bar">
+        <div>
+          <strong id="exp-sku-title">7220 IXR-H5-64D</strong>
+          <div id="exp-sku-desc" style="font-size:0.84rem;color:var(--muted);"></div>
+        </div>
+        <label style="font-family:var(--font-mono);font-size:0.78rem;color:var(--muted);">
+          Platform:
+          <select id="exp-select"></select>
+        </label>
+      </div>
+
+      <div id="exp-grid" class="port-grid"></div>
+
+      <div class="two-col">
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <div class="meta"><b>Resolved Hardware Bus Path</b></div>
+          <div id="exp-path" style="font-family:var(--font-mono);font-size:0.9rem;font-weight:600;color:var(--accent);"></div>
+          <div id="exp-explain" style="font-size:0.86rem;color:var(--muted);"></div>
+        </div>
+        <div class="pre-wrap">
+          <button type="button" class="copy-btn" data-copy-target="exp-cmds">Copy</button>
+          <pre><code id="exp-cmds"></code></pre>
+        </div>
+      </div>
+    </div>
+
+    <!-- SECTION 5: CMIS 0x50 Split Memory Map -->
+    <h2 id="cmis-paging">5. OIF-CMIS <code>0x50</code> Split Memory Map &amp; Page Ownership</h2>
+    <p>
+      While the Linux kernel guarantees per-<code>ioctl</code> atomicity across the PCA9548 mux tree, an Upper Memory read or
+      read-modify-write spans <strong>multiple</strong> <code>ioctl</code> calls: selecting <code>BankSelect (0x7e)</code> +
+      <code>PageSelect (0x7f)</code> in Lower Memory and then accessing bytes <code>0x80..0xFF</code>. Understanding which actor
+      owns each page explains why Lower Memory never contends and how Upper Memory is arbitrated.
+    </p>
+
+    <div class="two-col">
+      <div class="panel">
+        <div class="ctrl-bar">
+          <span class="meta"><b>Lower Memory (0x00 .. 0x7F &bull; 128 B)</b></span>
+          <span style="font-family:var(--font-mono);font-size:0.73rem;color:var(--ok);">Unpaged &bull; 0ms Guard Wait</span>
+        </div>
+        <div class="mem-row"><span>0x00 Identifier</span><span style="color:var(--muted);">0x18 QSFP-DD, 0x19 OSFP</span></div>
+        <div class="mem-row"><span>0x01 CmisRevision</span><span style="color:var(--muted);">0x40=4.0, 0x52=5.2</span></div>
+        <div class="mem-row"><span>0x02..0x03 FlatMem / State</span><span style="color:var(--muted);">bits3..1 = ModuleReady(3)</span></div>
+        <div class="mem-row"><span>0x04..0x19 Flags &amp; Temp/Vcc</span><span style="color:var(--muted);">MonitorRxLos / Module DDM</span></div>
+        <div class="mem-row"><span>0x1A Global Controls</span><span style="color:var(--muted);">LowPwrRequestSW / SwReset</span></div>
+        <div class="mem-row"><span>0x25..0x26 CdbStatus1/2</span><span style="color:var(--accent);">bit7 = CdbIsBusy Guard</span></div>
+        <div class="mem-row hi"><span><strong>0x7E Bank &amp; 0x7F Page</strong></span><span><strong>Switches 0x80..0xFF</strong></span></div>
+      </div>
+
+      <div class="panel">
+        <div class="ctrl-bar">
+          <span class="meta"><b>Upper Memory Window (0x80 .. 0xFF &bull; 128 B)</b></span>
+          <span style="font-family:var(--font-mono);font-size:0.72rem;color:var(--muted);">Select Page</span>
+        </div>
+        <div id="pg-tabs" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
+        <div id="pg-box" style="padding:12px;border:1px solid var(--rule);border-radius:5px;background:var(--bg);font-size:0.88rem;display:flex;flex-direction:column;gap:6px;"></div>
+        <div style="font-size:0.82rem;color:var(--muted);">
+          <strong>Key Safety Property:</strong> <code>sr_device_mgr</code> periodic pollers only ever select
+          <strong>Read-Only telemetry pages</strong> (<code>00h, 01h, 02h, 11h, 24h, 25h</code>); module firmware ignores writes to RO pages.
+        </div>
+      </div>
+    </div>
+
+    <!-- SECTION 6: 5-Layer Arbitration Simulator -->
+    <h2 id="arbitration">6. <code>sr_device_mgr</code> Poll Timers &amp; 5-Layer Bus Arbitration Simulator</h2>
+    <p>
+      Click each scenario below to inspect how <code>cmis_ndk_agent</code> coordinates live kernel <code>tracefs</code>
+      bus-busy detection (<em>"is a poll active now?"</em>), auto-learned 30 s / 60 s phase-locking
+      (<em>"is a scheduled poll imminent?"</em>), <code>CdbIsBusy</code> firmware deferral, and non-destructive
+      <code>0x7f</code> drift recovery.
+    </p>
+
+    <div class="panel">
+      <div class="ctrl-bar">
+        <span class="meta"><b>Interactive Bus Timeline</b></span>
+        <div id="arb-btns" style="display:flex;flex-wrap:wrap;gap:6px;">
+          <button type="button" class="pill-btn" data-arb="safe" aria-selected="true">A. Quiet Window (0ms)</button>
+          <button type="button" class="pill-btn" data-arb="guard" aria-selected="false">B. &plusmn;2.0s Poll Guard</button>
+          <button type="button" class="pill-btn" data-arb="async" aria-selected="false">C. Async RxLos IRQ</button>
+          <button type="button" class="pill-btn" data-arb="cdb" aria-selected="false">D. CDB Upgrade Busy</button>
+        </div>
+      </div>
+
+      <div class="scroll">
+        <svg id="arb-svg" viewBox="0 0 920 220" role="img" aria-label="Arbitration timeline"></svg>
+      </div>
+
+      <div id="arb-text" style="font-size:0.9rem;color:var(--muted);padding:10px 12px;border-radius:5px;background:var(--code-bg);border:1px solid var(--rule);"></div>
+    </div>
+
+    <div class="tablewrap">
+      <table>
+        <thead>
+          <tr>
+            <th>sr_device_mgr Poller / Task</th>
+            <th>Timer / Trigger</th>
+            <th>Pages Accessed</th>
+            <th>Arbitration &amp; Recovery Mechanism</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>DdmPoller::Poller()</code></td>
+            <td><code>60.0 s</code> (<code>1.0 s</code> batch slices)</td>
+            <td>Lower + <code>11h</code> (RO)</td>
+            <td>Anchored via <code>tracefs</code> or local gNMI <code>ON_CHANGE</code>; Upper Memory jobs pause across <strong>&plusmn;2.0 s (4.0 s)</strong> window.</td>
+          </tr>
+          <tr>
+            <td><code>TransceiverMgr::GetTunableStats()</code></td>
+            <td><code>30.0 s</code> (400ZR / DCO optics)</td>
+            <td><code>12h, 24h, 25h</code> (RO PMs)</td>
+            <td><code>DdmPhaseTracker</code> measures inter-poll delta (24..36 s) and automatically locks port guard cadence to <strong>30.0 s</strong>.</td>
+          </tr>
+          <tr>
+            <td><code>MonitorRxLos()</code> / Port Enable</td>
+            <td>Asynchronous link event</td>
+            <td>Lower <code>0x04..0x11</code>, <code>10h/11h</code></td>
+            <td>Kernel <code>tracefs</code> (<code>addr == 0x50</code>) enforces <strong>100 ms bus-quiet settle</strong> + pre-write <code>0x7f</code> re-check + non-clobbering 25 ms retry.</td>
+          </tr>
+          <tr>
+            <td><code>FwMgr</code> CDB Firmware Upgrade</td>
+            <td>CLI / gNMI firmware download</td>
+            <td><code>9Fh .. AFh</code> (CDB EPL/LPL)</td>
+            <td>Unpaged read of <code>00h:37/38</code> (<code>CdbIsBusy</code>) defers commit (<code>DEFERRED_CDB_BUSY</code>) without touching <code>0x7f</code>; auto-applies <code>post-cdb</code>.</td>
+          </tr>
+          <tr>
+            <td><code>ImmQsfpReset</code> / Physical Hot-Swap</td>
+            <td>CLI transceiver reset / OIR</td>
+            <td>Resets volatile <code>10h/12h/13h</code></td>
+            <td>Polls <code>00h:00..03</code> (<code>ModuleState</code>) + <code>VendorSN</code>; re-applies config on <code>hotswap</code> and <code>LowPwr/PwrUp &rarr; ModuleReady</code> recovery.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- SECTION 7: Technical Q&A -->
+    <h2 id="eng-review">7. Technical Q&amp;A Reference</h2>
+
+    <div>
+      <details class="qa" open>
+        <summary>Q1: Could user-space I2C access corrupt a PCA9548A mux channel while sr_device_mgr polls another port?</summary>
+        <div class="qa-body">
+          <strong>No.</strong> Both <code>sr_device_mgr</code> (<code>LinuxCpuI2C</code>) and <code>cmis_ndk_agent</code> go through the Linux kernel
+          <code>i2c-dev</code> + <code>i2c-mux-pca954x</code> drivers. Every single <code>ioctl</code> acquires
+          <code>i2c_lock_bus(root_adapter, I2C_LOCK_ROOT_ADAPTER)</code> inside kernel space before writing the mux channel mask byte
+          to <code>0x70..0x77</code> and holds that mutex until the <code>0x50</code> transfer terminates with <code>STOP</code>.
+          Additionally, all user-space CMIS CLI sessions and commits serialize through one FIFO thread behind <code>/var/run/srlinux/cmis.sock</code>.
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q2: What if sr_device_mgr changes PageSelect (0x7f) mid-way through your Read-Modify-Write, or your restore clobbers sr_device_mgr?</summary>
+        <div class="qa-body">
+          Five safeguards stack together: (1) <code>tracefs</code> blocks starting an Upper Memory job while any external <code>0x50</code> traffic occurred in the last <strong>100 ms</strong>;
+          (2) the <strong>&plusmn;2.0 s</strong> periodic phase guard avoids scheduled 30 s / 60 s sweeps;
+          (3) <code>[0x7e, bank, page]</code> is written atomically in one 2-byte block <code>ioctl</code>;
+          (4) masked RMW re-reads <code>0x7f</code> <em>between</em> the read and write (aborting before writing a single byte if <code>0x7f</code> drifted); and
+          (5) if drift is ever detected, our <code>finally</code> block deliberately <strong>skips</strong> restoring stale <code>orig_7f</code> so we never clobber
+          <code>sr_device_mgr</code>'s active page, backs off 25 ms, and retries cleanly.
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q3: How do you handle CMIS t_wr NVM/DSP latch latency and clock stretching without causing bus errors?</summary>
+        <div class="qa-body">
+          All multi-byte writes use single-message <code>STOP</code>-terminated framing (<code>I2C_SMBUS_I2C_BLOCK_DATA</code> or 1-msg <code>I2C_RDWR</code>) per CMIS 5.2 Annex B.2.5.3,
+          and <code>_with_ack_poll</code> retries transient <code>-ENXIO / -EREMOTEIO / -EAGAIN / -EBUSY</code> NACKs across the module's internal <code>t_wr</code> commit window—while
+          failing fast on initial presence probes so empty cages never cause retry storms.
+        </div>
+      </details>
+
+      <details class="qa">
+        <summary>Q4: How can engineers verify bus behavior live on a target switch?</summary>
+        <div class="qa-body">
+          Run <code>sudo i2cshark -i ethernet-1/4 -w /tmp/cmis_proof.pcap</code> during live commits and DDM polls. It opens a private kernel
+          <code>tracefs</code> instance (<code>/sys/kernel/tracing/instances/i2cshark_&lt;pid&gt;</code>), prints real-time CMIS 4.x/5.2 register &amp; bitfield dissections
+          attributed by process name/PID (<code>sr_device_mgr</code> vs <code>python3</code>), and saves a native Wireshark <code>LINKTYPE_I2C_LINUX (DLT=209)</code> capture.
+        </div>
+      </details>
+    </div>
+
+  </main>
+
+  <script>
+    // Theme Toggle
+    document.getElementById('theme-toggle').addEventListener('click', () => {
+      const root = document.documentElement;
+      const cur = root.getAttribute('data-theme');
+      const isDark = cur ? cur === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+      root.setAttribute('data-theme', isDark ? 'light' : 'dark');
+    });
+
+    // Copy Buttons
+    document.querySelectorAll('.copy-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const el = document.getElementById(btn.getAttribute('data-copy-target'));
+        if (!el) return;
+        navigator.clipboard.writeText(el.textContent).then(() => {
+          const old = btn.textContent;
+          btn.textContent = 'Copied!';
+          setTimeout(() => { btn.textContent = old; }, 1200);
+        });
+      });
+    });
+
+    // Click-to-zoom SVG Lightbox
+    document.querySelectorAll('.scroll.zoomable').forEach((wrap) => {
+      wrap.addEventListener('click', () => {
+        const svg = wrap.querySelector('svg');
+        if (!svg) return;
+        const modal = document.createElement('div');
+        modal.className = 'zoom-modal';
+        const inner = document.createElement('div');
+        inner.className = 'zoom-inner';
+        inner.appendChild(svg.cloneNode(true));
+        modal.appendChild(inner);
+        modal.addEventListener('click', () => modal.remove());
+        document.body.appendChild(modal);
+      });
+    });
+
+    // All 14 Extracted 7220 IXR Bus Tables from libsr_device_mgr_lib.so
+    const lin = (n, base) => Object.fromEntries(Array.from({length: n}, (_, i) => [String(i + 1), base + i]));
+    const PLATFORMS = {
+      "7220 IXR-H5-64D": {
+        desc: "64x 800G QSFP-DD800 + 2x SFP (Tomahawk-5) — Top/bottom row interleaved across PCA9548A muxes (buses 14..79)",
+        muxBase: 14,
+        ports: {"1":14,"2":15,"3":18,"4":19,"5":22,"6":23,"7":26,"8":27,"9":30,"10":31,"11":34,"12":35,"13":38,"14":39,"15":42,"16":43,"17":46,"18":47,"19":50,"20":51,"21":54,"22":55,"23":58,"24":59,"25":62,"26":63,"27":66,"28":67,"29":70,"30":71,"31":74,"32":75,"33":16,"34":17,"35":20,"36":21,"37":24,"38":25,"39":28,"40":29,"41":32,"42":33,"43":36,"44":37,"45":40,"46":41,"47":44,"48":45,"49":48,"50":49,"51":52,"52":53,"53":56,"54":57,"55":60,"56":61,"57":64,"58":65,"59":68,"60":69,"61":72,"62":73,"63":76,"64":77,"65":78,"66":79}
+      },
+      "7220 IXR-H5-64O": {
+        desc: "64x 800G OSFP + 2x SFP (Tomahawk-5) — Bottom-row odd/even trace inversion on ports 33..64 (buses 14..79)",
+        muxBase: 14,
+        ports: {"1":14,"2":15,"3":16,"4":17,"5":18,"6":19,"7":20,"8":21,"9":22,"10":23,"11":24,"12":25,"13":26,"14":27,"15":28,"16":29,"17":30,"18":31,"19":32,"20":33,"21":34,"22":35,"23":36,"24":37,"25":38,"26":39,"27":40,"28":41,"29":42,"30":43,"31":44,"32":45,"33":47,"34":46,"35":49,"36":48,"37":51,"38":50,"39":53,"40":52,"41":55,"42":54,"43":57,"44":56,"45":59,"46":58,"47":61,"48":60,"49":63,"50":62,"51":65,"52":64,"53":67,"54":66,"55":69,"56":68,"57":71,"58":70,"59":73,"60":72,"61":75,"62":74,"63":77,"64":76,"65":78,"66":79}
+      },
+      "7220 IXR-H5-32D": {
+        desc: "32x 800G QSFP-DD800 + 2x SFP (Tomahawk-5) — Sparse mux channel stride across PCA9548A muxes (buses 14..79)",
+        muxBase: 14,
+        ports: {"1":14,"2":15,"3":18,"4":19,"5":22,"6":23,"7":26,"8":27,"9":30,"10":31,"11":34,"12":35,"13":38,"14":39,"15":42,"16":43,"17":46,"18":47,"19":50,"20":51,"21":54,"22":55,"23":58,"24":59,"25":62,"26":63,"27":66,"28":67,"29":70,"30":71,"31":74,"32":75,"33":78,"34":79}
+      },
+      "7220 IXR-H6-64O": {
+        desc: "64x 1.6T/800G OSFP + 2x SFP (Tomahawk-6, 66 ports) — Linear mux channels (buses 5..70)",
+        muxBase: 5,
+        ports: lin(66, 5)
+      },
+      "7220 IXR-H6-128": {
+        desc: "128x 800G + 1x SFP (Tomahawk-6, 129 ports) — Linear mux channels (buses 5..133)",
+        muxBase: 5,
+        ports: lin(129, 5)
+      },
+      "7220 IXR-D5": {
+        desc: "32x 400G QSFP-DD + 2x SFP28 (Trident4-X11, 34 ports) — Linear mux channels (buses 15..48)",
+        muxBase: 15,
+        ports: lin(34, 15)
+      },
+      "7220 IXR-D4": {
+        desc: "28x SFP56/QSFP28 + 8x 400G QSFP-DD (36 ports) — Linear mux channels (buses 15..50)",
+        muxBase: 15,
+        ports: lin(36, 15)
+      },
+      "7220 IXR-D3L": {
+        desc: "32x 100G QSFP28 + 2x SFP28 (34 ports) — Split mux groups across buses 6..39",
+        muxBase: 6,
+        ports: {"1":10,"2":11,"3":12,"4":13,"5":15,"6":14,"7":17,"8":16,"9":6,"10":7,"11":8,"12":9,"13":18,"14":19,"15":20,"16":21,"17":22,"18":23,"19":24,"20":25,"21":34,"22":35,"23":36,"24":37,"25":26,"26":27,"27":28,"28":29,"29":30,"30":31,"31":32,"32":33,"33":38,"34":39}
+      },
+      "7220 IXR-D2L": {
+        desc: "48x 25G SFP28 + 8x 100G QSFP28 + 2x SFP+ (58 ports) — Non-linear PCB mux swizzle (buses 10..67)",
+        muxBase: 10,
+        ports: {"1":21,"2":20,"3":23,"4":22,"5":26,"6":24,"7":25,"8":29,"9":27,"10":28,"11":31,"12":30,"13":32,"14":35,"15":34,"16":33,"17":37,"18":36,"19":39,"20":38,"21":40,"22":42,"23":41,"24":43,"25":45,"26":47,"27":44,"28":46,"29":48,"30":50,"31":51,"32":49,"33":53,"34":52,"35":55,"36":54,"37":56,"38":58,"39":57,"40":59,"41":60,"42":61,"43":63,"44":64,"45":62,"46":66,"47":67,"48":65,"49":12,"50":13,"51":14,"52":15,"53":16,"54":17,"55":18,"56":19,"57":10,"58":11}
+      },
+      "7220 IXR-H4-32D": {
+        desc: "32x 400G QSFP-DD + 2x SFP+ (34 ports) — Linear buses 7..38 + shared SFP bus 2",
+        muxBase: 7,
+        ports: Object.assign(lin(32, 7), {"33":2,"34":2})
+      },
+      "7220 IXR-H3": {
+        desc: "2x SFP+ Mgmt Optics (ports 1-2 -> bus 46-47) + 32x 400G QSFP-DD (ports 3-34 -> bus 14-45)",
+        muxBase: 14,
+        ports: Object.assign({"1":46,"2":47}, Object.fromEntries(Array.from({length: 32}, (_, i) => [String(i + 3), 14 + i])))
+      },
+      "7220 IXR-H4": {
+        desc: "64x 400G QSFP-DD + 2x SFP (Tomahawk-4) — PCIe UDB/LDB FPGA sysfs 256B eeprom drivers",
+        muxBase: 0,
+        sysfs: true,
+        ports: lin(64, 0)
+      },
+      "7220 IXR-S9610-36D": {
+        desc: "36x 400G QSFP-DD — Linear mux channels (buses 4..39)",
+        muxBase: 4,
+        ports: lin(36, 4)
+      },
+      "7220 IXR-T81-64": {
+        desc: "64x 400G/800G + 2x SFP (66 ports) — Linear mux channels (buses 3..66 + 100..101)",
+        muxBase: 3,
+        ports: Object.assign(lin(64, 3), {"65":100,"66":101})
+      }
+    };
+
+    const expSelect = document.getElementById('exp-select');
+    const expTitle = document.getElementById('exp-sku-title');
+    const expDesc = document.getElementById('exp-sku-desc');
+    const expGrid = document.getElementById('exp-grid');
+    const expPath = document.getElementById('exp-path');
+    const expExplain = document.getElementById('exp-explain');
+    const expCmds = document.getElementById('exp-cmds');
+
+    let activeSku = "7220 IXR-H5-64D";
+    let activePort = "4";
+
+    Object.keys(PLATFORMS).forEach((k) => {
+      const o = document.createElement('option');
+      o.value = k;
+      o.textContent = k;
+      expSelect.appendChild(o);
+    });
+
+    function renderExplorer(sku, port) {
+      activeSku = sku;
+      activePort = port;
+      const m = PLATFORMS[sku];
+      expTitle.textContent = sku;
+      expDesc.textContent = m.desc;
+      expGrid.innerHTML = '';
+
+      Object.keys(m.ports).map(Number).sort((a, b) => a - b).forEach((n) => {
+        const ps = String(n);
+        const bus = m.ports[ps];
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'port-btn';
+        b.setAttribute('data-active', ps === port ? 'true' : 'false');
+        b.innerHTML = `<div><strong>1/${ps}</strong></div><div style="opacity:0.78">${m.sysfs ? 'fpga' : 'b' + bus}</div>`;
+        b.addEventListener('click', () => renderExplorer(sku, ps));
+        expGrid.appendChild(b);
+      });
+
+      const bus = m.ports[port];
+      if (m.sysfs) {
+        const num = Number(port);
+        const half = num <= 32 ? 'udb' : 'ldb';
+        const idx = num <= 32 ? (num - 1) : (num - 33);
+        const p = `/sys/bus/platform/drivers/pcie_${half}_fpga_device/pcie_${half}_fpga_device.${idx}/eeprom`;
+        expPath.textContent = `ethernet-1/${port}  ->  PCIe ${half.toUpperCase()} FPGA  ->  ${p}`;
+        expExplain.textContent = `Uses 256-byte sysfs eeprom pread/pwrite window managed by the kernel PCIe daughter-board FPGA driver.`;
+        expCmds.textContent = `sr_cli# show interface ethernet-1/${port} cmis 00h\nsr_cli# cmis 10h OutputEqPreCursorTargetRx2 1.5dB interface ethernet-1/${port}`;
+      } else {
+        const rel = Math.max(0, bus - m.muxBase);
+        const muxIdx = Math.floor(rel / 8);
+        const muxAddr = '0x' + (0x70 + (muxIdx % 8)).toString(16);
+        const ch = rel % 8;
+        const mask = '0x' + (1 << ch).toString(16).padStart(2, '0');
+        expPath.textContent = `ethernet-1/${port}  ->  PCA9548A #${muxIdx} (${muxAddr}) CH${ch} [mask ${mask}]  ->  /dev/i2c-${bus}  ->  0x50`;
+        expExplain.textContent = `Kernel i2c-mux-pca954x locks root adapter, writes [${mask}] to mux ${muxAddr}, runs 0x50 SMBus/I2C frame on /dev/i2c-${bus}, and unlocks.`;
+        expCmds.textContent = `sr_cli# show interface ethernet-1/${port} cmis 10h 0xa2\nbash#   cmis show interface ethernet-1/${port} cmis lower 0x01\nbash#   sudo cmis shark -i ethernet-1/${port} -w /tmp/port${port}.pcap`;
+      }
+    }
+
+    expSelect.addEventListener('change', (e) => {
+      const next = e.target.value;
+      renderExplorer(next, PLATFORMS[next].ports[activePort] !== undefined ? activePort : "1");
+    });
+    renderExplorer(activeSku, activePort);
+
+    // CMIS Upper Page Tabs
+    const PAGES = [
+      { id: "00h", access: "RO (Unbanked)", actor: "sr_device_mgr (Insertion / Hot-Swap)", body: "Administrative Info: VendorName, VendorPN, VendorSN (00h:166..181), DateCode, CLEI." },
+      { id: "01h/02h", access: "RO (Unbanked)", actor: "sr_device_mgr + cmis.py Precheck", body: "Advertisements & Alarm Thresholds: Supported AppSel table, SI capability bits (01h:162), laser tuning grid support." },
+      { id: "10h", access: "RW (Banks 0..3)", actor: "cmis_ndk_agent / Port Bring-up", body: "Staged Control Sets SCS0 & SCS1: DPDeinit, AppSel, OutputEqPreCursor/PostCursor/Amplitude, ApplyImmediate (0x90/0xB3)." },
+      { id: "11h", access: "RO (Banks 0..3)", actor: "sr_device_mgr DdmPoller (60.0s)", body: "Active Control Set, DataPathState, ConfigStatus (0xCA..0xCD accept/reject), and per-lane optical power & bias DDM." },
+      { id: "12h", access: "RW (Banks 0..3)", actor: "cmis_ndk_agent + GetTunableStats (30s)", body: "Tunable Laser Control: GridSpacingTx (CMIS 4.x vs 5.x 33GHz/75GHz code swap), ChannelNumberTx (S16), TargetOutputPowerTx." },
+      { id: "13h/14h", access: "RW (Banks 0..3)", actor: "cmis_ndk_agent Diagnostics", body: "Host/Media Loopbacks, PRBS Pattern Generators & Checkers (PRBS-31Q, SSPRQ), UserPattern, BER counters." },
+      { id: "16h", access: "RW (CMIS 5.1+)", actor: "cmis_ndk_agent", body: "Network Path Host Configuration (NPIDLane1..8). Automatically gated on CMIS >= 5.1." },
+      { id: "24h/25h", access: "RO (Banked)", actor: "sr_device_mgr GetTunableStats (30.0s)", body: "C-CMIS / 400ZR Coherent PMs: Pre-FEC BER, OSNR, ESNR, Chromatic Dispersion, DGD, CFO." },
+      { id: "9Fh..AFh", access: "RW (CDB)", actor: "sr_device_mgr FwMgr", body: "CDB Firmware Upgrade Mailbox & EPL blocks. Protected by Lower Memory 00h:37/38 CdbIsBusy guard." }
+    ];
+    const pgTabs = document.getElementById('pg-tabs');
+    const pgBox = document.getElementById('pg-box');
+    function selectPage(idx) {
+      Array.from(pgTabs.children).forEach((b, i) => b.setAttribute('aria-selected', i === idx ? 'true' : 'false'));
+      const p = PAGES[idx];
+      pgBox.innerHTML = `
+        <div style="display:flex;justify-content:space-between;font-family:var(--font-mono);font-size:0.8rem;">
+          <strong style="color:var(--accent)">Page ${p.id}</strong><span>${p.access}</span>
+        </div>
+        <div style="font-family:var(--font-mono);font-size:0.77rem;">Primary Actor: <strong>${p.actor}</strong></div>
+        <div style="color:var(--muted);">${p.body}</div>
+      `;
+    }
+    PAGES.forEach((p, i) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'pill-btn';
+      b.textContent = p.id;
+      b.addEventListener('click', () => selectPage(i));
+      pgTabs.appendChild(b);
+    });
+    selectPage(0);
+
+    // 5-Layer Arbitration Timeline Simulator
+    const ARB = {
+      safe: {
+        txt: "<strong>Scenario A &mdash; Quiet Window (56s of every 60s cycle):</strong> Both tracefs live-inflight (0 bytes in last 100ms) and the &plusmn;2.0s periodic guard return 0ms delay. CmisWorkerEngine saves (0x7e, 0x7f), verifies 00h:37/38 CdbIsBusy=0, writes [0x7e, 0x00, 0x10] atomically, runs masked RMW with pre/post 0x7f drift checks, strobes ApplyImmediate, verifies 11h:ConfigStatus, and restores 0x7f in ~2.5 ms.",
+        svg: `
+          <rect x="16" y="20" width="888" height="44" rx="4" class="soft-box"/>
+          <text x="28" y="47" font-size="12" font-weight="700" class="mono">sr_device_mgr</text>
+          <rect x="150" y="26" width="44" height="32" rx="4" class="box"/>
+          <text x="172" y="47" text-anchor="middle" font-size="12" class="mono">DDM</text>
+          <text x="480" y="47" text-anchor="middle" font-size="12" class="sub">Bus Idle across 56.0s Quiet Window</text>
+          <rect x="780" y="26" width="44" height="32" rx="4" class="box"/>
+          <text x="802" y="47" text-anchor="middle" font-size="12" class="mono">DDM</text>
+
+          <rect x="16" y="88" width="888" height="58" rx="4" class="soft-box"/>
+          <text x="28" y="122" font-size="12" font-weight="700" class="mono">cmis_ndk_agent</text>
+          <rect x="370" y="96" width="220" height="42" rx="5" class="acc-box"/>
+          <text x="480" y="114" text-anchor="middle" font-size="12" font-weight="700" class="mono acc-txt">0ms Wait &rarr; Execute (~2.5ms)</text>
+          <text x="480" y="131" text-anchor="middle" font-size="11.5" class="sub mono">Save 7f &rarr; [7e,00,10] &rarr; RMW &rarr; Restore</text>
+
+          <line x1="150" y1="176" x2="824" y2="176" class="muted-line"/>
+          <text x="172" y="198" text-anchor="middle" font-size="12" class="sub mono">t = 0.0s</text>
+          <text x="480" y="198" text-anchor="middle" font-size="12" font-weight="600" class="mono acc-txt">t = +18.0s (Immediate)</text>
+          <text x="802" y="198" text-anchor="middle" font-size="12" class="sub mono">t = +60.0s</text>
+        `
+      },
+      guard: {
+        txt: "<strong>Scenario B &mdash; Inside &plusmn;2.0s Scheduled Poll Guard:</strong> Request arrives at t = 58.7s (1.3s before the 60.0s DdmPoller or 30.0s DCO GetTunableStats sweep). DdmPhaseTracker holds the job in the FIFO queue for 3.3s across the entire [58.0s .. 62.0s] guard window and executes cleanly at +62.0s.",
+        svg: `
+          <rect x="16" y="20" width="888" height="44" rx="4" class="soft-box"/>
+          <text x="28" y="47" font-size="12" font-weight="700" class="mono">sr_device_mgr</text>
+          <rect x="435" y="26" width="96" height="32" rx="4" class="acc-box"/>
+          <text x="483" y="47" text-anchor="middle" font-size="12" font-weight="700" class="mono acc-txt">DDM Poll 11h</text>
+
+          <rect x="305" y="76" width="355" height="84" rx="5" fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-dasharray="5 4"/>
+          <text x="482" y="92" text-anchor="middle" font-size="11.5" class="mono acc-txt">&plusmn;2.0s Guard Zone [58.0s .. 62.0s]</text>
+
+          <rect x="16" y="100" width="888" height="52" rx="4" class="soft-box"/>
+          <text x="28" y="130" font-size="12" font-weight="700" class="mono">cmis_ndk_agent</text>
+          <rect x="340" y="108" width="312" height="36" rx="4" class="box"/>
+          <text x="496" y="130" text-anchor="middle" font-size="12" class="sub mono">Paused in FIFO Queue (3.3s)...</text>
+          <rect x="664" y="108" width="190" height="36" rx="5" class="acc-box"/>
+          <text x="759" y="130" text-anchor="middle" font-size="12" font-weight="700" class="mono acc-txt">Execute @ +62.0s</text>
+
+          <line x1="250" y1="180" x2="860" y2="180" class="muted-line"/>
+          <text x="340" y="200" text-anchor="middle" font-size="12" class="sub mono">58.7s Arrival</text>
+          <text x="483" y="200" text-anchor="middle" font-size="12" class="mono acc-txt">60.0s Tick</text>
+          <text x="664" y="200" text-anchor="middle" font-size="12" class="mono acc-txt">62.0s Release</text>
+        `
+      },
+      async: {
+        txt: "<strong>Scenario C &mdash; Unscheduled Async MonitorRxLos Burst:</strong> Isolated kernel tracefs (/sys/kernel/tracing/instances/cmis_agent/trace_pipe, filter addr==0x50) detects live bus traffic in &lt;1ms and holds Upper Memory writes until 100ms of silence. If an RMW was already mid-flight, cmis.py catches 0x7f drift BEFORE writing, leaves sr_device_mgr's new 0x7f untouched, sleeps 25ms, and retries.",
+        svg: `
+          <rect x="16" y="20" width="888" height="44" rx="4" class="soft-box"/>
+          <text x="28" y="47" font-size="12" font-weight="700" class="mono">sr_device_mgr</text>
+          <rect x="245" y="26" width="155" height="32" rx="4" class="acc-box"/>
+          <text x="322" y="47" text-anchor="middle" font-size="12" font-weight="700" class="mono acc-txt">Async MonitorRxLos</text>
+
+          <rect x="16" y="88" width="888" height="58" rx="4" class="soft-box"/>
+          <text x="28" y="122" font-size="12" font-weight="700" class="mono">cmis_ndk_agent</text>
+          <rect x="370" y="96" width="195" height="42" rx="4" class="box"/>
+          <text x="467" y="114" text-anchor="middle" font-size="12" class="mono">tracefs 100ms Settle</text>
+          <text x="467" y="131" text-anchor="middle" font-size="11.5" class="sub">+ Non-clobbering drift retry</text>
+          <rect x="580" y="96" width="215" height="42" rx="5" class="acc-box"/>
+          <text x="687" y="122" text-anchor="middle" font-size="12" font-weight="700" class="mono acc-txt">Atomic RMW + Restore 0x7f</text>
+
+          <line x1="210" y1="176" x2="830" y2="176" class="muted-line"/>
+          <text x="255" y="198" text-anchor="middle" font-size="12" class="mono acc-txt">LOS Event</text>
+          <text x="400" y="198" text-anchor="middle" font-size="12" class="sub mono">Burst End</text>
+          <text x="580" y="198" text-anchor="middle" font-size="12" class="mono acc-txt">+100ms Quiet</text>
+        `
+      },
+      cdb: {
+        txt: "<strong>Scenario D &mdash; In-Flight CDB Firmware Upgrade (Pages 9Fh..AFh):</strong> Before touching 0x7e/0x7f, cmis.py reads unpaged Lower Memory 00h:37 &amp; 00h:38 (bit 7 = CdbIsBusy). When CdbIsBusy=1, the write aborts safely without changing PageSelect, marks state DEFERRED_CDB_BUSY, and automatically applies (trigger=post-cdb) once CdbIsBusy clears.",
+        svg: `
+          <rect x="16" y="20" width="888" height="44" rx="4" class="soft-box"/>
+          <text x="28" y="47" font-size="12" font-weight="700" class="mono">sr_device_mgr</text>
+          <rect x="170" y="26" width="420" height="32" rx="4" class="acc-box"/>
+          <text x="380" y="47" text-anchor="middle" font-size="12" font-weight="700" class="mono acc-txt">FwMgr CDB Download (9Fh..AFh, CdbIsBusy=1)</text>
+
+          <rect x="16" y="88" width="888" height="58" rx="4" class="soft-box"/>
+          <text x="28" y="122" font-size="12" font-weight="700" class="mono">cmis_ndk_agent</text>
+          <rect x="260" y="96" width="235" height="42" rx="4" class="box"/>
+          <text x="377" y="114" text-anchor="middle" font-size="12" class="mono">Unpaged 00h:37 == 0x80</text>
+          <text x="377" y="131" text-anchor="middle" font-size="11.5" class="sub">0x7f untouched &rarr; DEFERRED</text>
+          <rect x="615" y="96" width="235" height="42" rx="5" class="acc-box"/>
+          <text x="732" y="114" text-anchor="middle" font-size="12" font-weight="700" class="mono acc-txt">Auto Apply (trigger=post-cdb)</text>
+          <text x="732" y="131" text-anchor="middle" font-size="11.5" class="sub mono">00h:37 == 0x00 &amp; Ready(3)</text>
+
+          <line x1="170" y1="176" x2="865" y2="176" class="muted-line"/>
+          <text x="200" y="198" text-anchor="middle" font-size="12" class="sub mono">CDB Start</text>
+          <text x="377" y="198" text-anchor="middle" font-size="12" class="mono acc-txt">Safe Deferral</text>
+          <text x="615" y="198" text-anchor="middle" font-size="12" class="mono acc-txt">CDB Complete</text>
+        `
+      }
+    };
+
+    const arbSvg = document.getElementById('arb-svg');
+    const arbText = document.getElementById('arb-text');
+    const arbBtns = document.querySelectorAll('[data-arb]');
+    function selectArb(k) {
+      arbBtns.forEach((b) => b.setAttribute('aria-selected', b.getAttribute('data-arb') === k ? 'true' : 'false'));
+      arbSvg.innerHTML = ARB[k].svg;
+      arbText.innerHTML = ARB[k].txt;
+    }
+    arbBtns.forEach((b) => b.addEventListener('click', () => selectArb(b.getAttribute('data-arb'))));
+    selectArb('safe');
+  </script>
+</body>
+</html>
