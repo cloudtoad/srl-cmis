@@ -1666,6 +1666,27 @@ class TestCmisHardwareAndDaemon(unittest.TestCase):
                 sock_srv.stop()
                 worker.stop()
 
+    def test_sdk_protos_system_dist_packages_discovery_26_7_2(self):
+        with tempfile.TemporaryDirectory() as td:
+            dist_dir = Path(td) / "usr_lib_python313_dist_packages"
+            pkg_dir = dist_dir / "sdk_protos"
+            pkg_dir.mkdir(parents=True)
+            (pkg_dir / "__init__.py").write_text('MARKER = "26.7.2-dist-packages"\n', encoding="utf-8")
+
+            orig_mod = sys.modules.pop("sdk_protos", None)
+            orig_path = list(sys.path)
+            try:
+                loaded = cmis_ndk_agent._import_sdk_protos([str(dist_dir)])
+                self.assertIsNotNone(loaded)
+                self.assertEqual(getattr(loaded, "MARKER", None), "26.7.2-dist-packages")
+                self.assertIn(str(dist_dir), sys.path)
+                self.assertIn(str(pkg_dir.resolve()), sys.path)
+            finally:
+                sys.modules.pop("sdk_protos", None)
+                if orig_mod is not None:
+                    sys.modules["sdk_protos"] = orig_mod
+                sys.path[:] = orig_path
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -28,14 +28,42 @@ import threading
 import time
 from typing import Any, Callable, Iterator
 
-try:
-    import sdk_protos
+def _import_sdk_protos(extra_dirs: list[str] | None = None) -> Any:
+    """Import SR Linux `sdk_protos`, searching versioned dist-packages directories when needed."""
+    mod: Any = None
+    try:
+        import sdk_protos as _sdk_protos
 
-    _PROTO_DIR = str(Path(sdk_protos.__file__).resolve().parent)
-    if _PROTO_DIR not in sys.path:
-        sys.path.insert(0, _PROTO_DIR)
-except ImportError:
-    sdk_protos = None
+        mod = _sdk_protos
+    except ImportError:
+        candidates = [
+            *(extra_dirs or []),
+            *sorted(glob.glob("/opt/srlinux/python/virtual-env/lib/python*/site-packages")),
+            *sorted(glob.glob("/opt/srlinux/python/virtual-env/lib/python*/dist-packages")),
+            *sorted(glob.glob("/usr/lib/python3*/dist-packages")),
+            *sorted(glob.glob("/usr/lib/python3*/site-packages")),
+            "/opt/srlinux/usr/lib/python",
+            "/usr/lib/python3/dist-packages",
+        ]
+        for cand in candidates:
+            if cand and os.path.isdir(cand) and cand not in sys.path:
+                sys.path.append(cand)
+        try:
+            import sdk_protos as _sdk_protos
+
+            mod = _sdk_protos
+        except ImportError:
+            return None
+
+    proto_file = getattr(mod, "__file__", None)
+    if proto_file:
+        proto_dir = str(Path(proto_file).resolve().parent)
+        if proto_dir not in sys.path:
+            sys.path.insert(0, proto_dir)
+    return mod
+
+
+sdk_protos = _import_sdk_protos()
 
 _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:

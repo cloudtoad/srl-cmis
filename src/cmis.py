@@ -2497,6 +2497,8 @@ def _cms_import_gnmi_modules() -> tuple[_CmsAny, _CmsAny, _CmsAny] | None:
         extra_paths = [
             *sorted(_cms_glob.glob("/opt/srlinux/python/virtual-env/lib/python*/site-packages")),
             *sorted(_cms_glob.glob("/opt/srlinux/python/virtual-env/lib/python*/dist-packages")),
+            *sorted(_cms_glob.glob("/usr/lib/python3*/dist-packages")),
+            *sorted(_cms_glob.glob("/usr/lib/python3*/site-packages")),
             "/usr/lib/python3/dist-packages",
         ]
         for p in extra_paths:
