@@ -27,6 +27,7 @@ All hardware I2C access is locked to CMIS EEPROM address `0x50` on verified tran
 | [schemas/platform_bus_tables.json](schemas/platform_bus_tables.json) | Platform interface-to-I2C bus tables extracted from SR Linux |
 | [packaging/appmgr/cmis_agent.yml](packaging/appmgr/cmis_agent.yml) | SR Linux `app_mgr` daemon manifest |
 | [packaging/yang/srl_cmis.yang](packaging/yang/srl_cmis.yang) | SR Linux configuration and state YANG module |
+| [packaging/uninstall.sh](packaging/uninstall.sh) | Standalone POSIX shell uninstaller bundled with distributions |
 | [tools/build_dist.py](tools/build_dist.py) | Distribution builder using a running SR Linux container |
 | [tools/extract_bus_tables.py](tools/extract_bus_tables.py) | Extractor for SR Linux transceiver I2C bus tables |
 | [tools/embed_schema.py](tools/embed_schema.py) | Schema embedder for single-file `cmis.py` deployments |
@@ -89,12 +90,27 @@ docker rm -f srl-cmis-builder
 - `/etc/opt/srlinux/cmis/cmis.pyc`
 - `/etc/opt/srlinux/cmis/cmis_ndk_agent.pyc`
 - `/etc/opt/srlinux/cmis/i2cshark.pyc`
+- `/etc/opt/srlinux/cmis/uninstall.sh`
 - `/etc/opt/srlinux/cmis/yang/srl_cmis.yang`
 - `/etc/opt/srlinux/cli/plugins/cmis.py` (UTF-8 bootstrap loader for `sr_cli`)
 - `/etc/opt/srlinux/appmgr/cmis_agent.yml`
 - `/usr/local/bin/cmis`
 
 Extract `dist/srl-cmis-dist.tar.gz` at `/` on the target switch as `root`, then reload `app_mgr` and `sr_cli`. See [docs/TUTORIAL.md](docs/TUTORIAL.md) for step-by-step deployment instructions.
+
+## Uninstall from SR Linux
+
+Run `cmis uninstall` as `root` in the switch `bash` shell to remove any committed `/ interface * cmis *` configuration, gracefully stop `cmis_agent`, clean up all installed files and runtime sockets/locks, and reload `app_mgr`:
+
+```bash
+# Optional preview without modifying the switch
+cmis uninstall --dry-run
+
+# Full clean removal
+sudo cmis uninstall
+```
+
+A standalone POSIX shell fallback is also installed at `/etc/opt/srlinux/cmis/uninstall.sh` (pass `--keep-config` to either command if you want to skip `sr_cli` candidate deletion).
 
 ## Usage
 

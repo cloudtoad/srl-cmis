@@ -1079,10 +1079,12 @@ class TestCmisHardwareAndDaemon(unittest.TestCase):
             self.assertTrue((cmis_stage / "cmis.pyc").is_file())
             self.assertTrue((cmis_stage / "cmis_ndk_agent.pyc").is_file())
             self.assertTrue((cmis_stage / "i2cshark.pyc").is_file())
-            # Verify root-only 0700 permissions on cmis_ndk_agent.pyc in tarball.
+            self.assertTrue((cmis_stage / "uninstall.sh").is_file())
+            # Verify root-only 0700 permissions on cmis_ndk_agent.pyc and 0755 on uninstall.sh in tarball.
             with tarfile.open(meta_pyc["tarball"], "r:gz") as tf:
                 names = {m.name: m.mode for m in tf.getmembers()}
             self.assertEqual(names["etc/opt/srlinux/cmis/cmis_ndk_agent.pyc"] & 0o777, 0o700)
+            self.assertEqual(names["etc/opt/srlinux/cmis/uninstall.sh"] & 0o777, 0o755)
             self.assertFalse(any("i2cget" in n or "i2cset" in n for n in names))
 
             # Execute sourceless cmis.pyc directly via python3 -I
@@ -1686,6 +1688,123 @@ class TestCmisHardwareAndDaemon(unittest.TestCase):
                 if orig_mod is not None:
                     sys.modules["sdk_protos"] = orig_mod
                 sys.path[:] = orig_path
+
+    def test_uninstall_subcommand_and_posix_fallback(self):
+        import subprocess
+        from tools import build_dist
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+
+            # 1. Non-root safety guard on live '/' vs dry-run allowed without root
+            orig_geteuid = getattr(cmis._cms_os, "geteuid", None)
+            try:
+                cmis._cms_os.geteuid = lambda: 1000  # type: ignore[assignment]
+                with self.assertRaisesRegex(cmis._CmsError, "sudo cmis uninstall"):
+                    cmis._cms_uninstall(root="/", dry_run=False)
+                dry_live = cmis._cms_uninstall(root="/", dry_run=True, sr_cli_bin="/usr/local/bin/sr_cli")
+                self.assertTrue(dry_live["dry_run"])
+            finally:
+                if orig_geteuid is not None:
+                    cmis._cms_os.geteuid = orig_geteuid  # type: ignore[assignment]
+
+            # 2. Build staged root tree + simulated runtime artifacts (pyc cache, audit record, sock, lock, tracefs)
+            dist_out = td_path / "dist_pyc"
+            build_dist.build_distribution(dist_out, fmt="pyc")
+            stage_root = dist_out / "root"
+
+            pycache_dir = stage_root / "etc/opt/srlinux/cli/plugins/__pycache__"
+            pycache_dir.mkdir(parents=True)
+            (pycache_dir / "cmis.cpython-313.pyc").write_bytes(b"pyc")
+            (stage_root / "etc/opt/srlinux/cmis/ethernet-1_1-lower-LowPwrRequestSW.json").write_text("{}", encoding="utf-8")
+            sock_file = stage_root / "var/run/srlinux/cmis.sock"
+            sock_file.parent.mkdir(parents=True, exist_ok=True)
+            sock_file.write_text("", encoding="utf-8")
+            lock_file = stage_root / "var/lock/cmis-i2c.lock"
+            lock_file.parent.mkdir(parents=True, exist_ok=True)
+            lock_file.write_text("", encoding="utf-8")
+            trace_inst = stage_root / "sys/kernel/tracing/instances/cmis_agent"
+            trace_inst.mkdir(parents=True)
+
+            # 3. CLI dry-run (including flags-before-subcommand order) leaves all files untouched
+            dry_buf = io.StringIO()
+            with contextlib.redirect_stdout(dry_buf):
+                rc_dry = cmis._cms_main(["--dry-run", "--json", "uninstall", "--root", str(stage_root)])
+            self.assertEqual(rc_dry, 0)
+            dry_rep = json.loads(dry_buf.getvalue())
+            self.assertTrue(dry_rep["dry_run"])
+            self.assertGreaterEqual(len(dry_rep["removed_paths"]), 7)
+            self.assertTrue((stage_root / "etc/opt/srlinux/cmis/cmis.pyc").is_file())
+
+            # 4. Mock sr_cli script to verify exact command sequence (config probe -> delete+commit save -> stop -> reload)
+            sr_log = td_path / "sr_cli_calls.log"
+            fake_sr_cli = td_path / "fake_sr_cli.sh"
+            fake_sr_cli.write_text(
+                "#!/bin/sh\n"
+                f'printf "%s\\n" "$*" >> "{sr_log}"\n'
+                'case "$*" in\n'
+                '  *"info flat interface * cmis *"*)\n'
+                '    echo "set / interface ethernet-1/1 cmis \\"lower LowPwrRequestSW disable\\""\n'
+                '    ;;\n'
+                'esac\n'
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            os.chmod(fake_sr_cli, 0o755)
+
+            res = cmis._cms_uninstall(root=str(stage_root), sr_cli_bin=str(fake_sr_cli))
+            self.assertTrue(res["config_cleaned"])
+            self.assertTrue(res["agent_stopped"])
+            self.assertTrue(res["app_mgr_reloaded"])
+            self.assertEqual(res["warnings"], [])
+
+            logged_calls = sr_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(logged_calls), 5)
+            self.assertIn("info flat interface * cmis *", logged_calls[0])
+            self.assertIn("commit now", logged_calls[1])
+            self.assertIn("delete / interface * cmis *", logged_calls[1])
+            self.assertIn("application cmis_agent stop", logged_calls[2])
+            self.assertIn("application app_mgr reload", logged_calls[3])
+            self.assertIn("tools system configuration save", logged_calls[4])
+
+            for rel in (
+                "etc/opt/srlinux/appmgr/cmis_agent.yml",
+                "etc/opt/srlinux/cli/plugins/cmis.py",
+                "etc/opt/srlinux/cli/plugins/__pycache__",
+                "etc/opt/srlinux/cmis",
+                "usr/local/bin/cmis",
+                "var/run/srlinux/cmis.sock",
+                "var/lock/cmis-i2c.lock",
+                "sys/kernel/tracing/instances/cmis_agent",
+            ):
+                self.assertFalse((stage_root / rel).exists(), f"{rel} should have been removed")
+
+            # 5. Idempotent second run on already-clean root
+            idem_buf = io.StringIO()
+            with contextlib.redirect_stdout(idem_buf):
+                rc_idem = cmis._cms_main(["uninstall", "--root", str(stage_root), "--json"])
+            self.assertEqual(rc_idem, 0)
+            self.assertEqual(json.loads(idem_buf.getvalue())["removed_paths"], [])
+
+            # 6. Pure-POSIX shell fallback in packaging/uninstall.sh (when cmis.pyc is absent or mismatched)
+            dist_out2 = td_path / "dist_posix"
+            build_dist.build_distribution(dist_out2, fmt="pyc")
+            stage_root2 = dist_out2 / "root"
+            standalone_sh = td_path / "uninstall_standalone.sh"
+            standalone_sh.write_bytes((ROOT / "packaging/uninstall.sh").read_bytes())
+            os.chmod(standalone_sh, 0o755)
+            # Remove cmis.pyc first so uninstall.sh exercises its pure-POSIX shell fallback branch
+            (stage_root2 / "etc/opt/srlinux/cmis/cmis.pyc").unlink()
+            proc_sh = subprocess.run(
+                ["/bin/sh", str(standalone_sh), "--root", str(stage_root2)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("srl-cmis Uninstall", proc_sh.stdout)
+            self.assertFalse((stage_root2 / "etc/opt/srlinux/cmis").exists())
+            self.assertFalse((stage_root2 / "usr/local/bin/cmis").exists())
+            self.assertFalse((stage_root2 / "etc/opt/srlinux/appmgr/cmis_agent.yml").exists())
 
 
 if __name__ == "__main__":

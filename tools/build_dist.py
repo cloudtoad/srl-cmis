@@ -206,10 +206,14 @@ CMIS_DIR="$T/etc/opt/srlinux/cmis"
 test -f "$CMIS_DIR/cmis.{ext}"
 test -f "$CMIS_DIR/i2cshark.{ext}"
 test -f "$CMIS_DIR/cmis_ndk_agent.{ext}"
+test -x "$CMIS_DIR/uninstall.sh"
 
 OUT=$(python3 -I "$CMIS_DIR/cmis.{ext}" 10h OutputEqPreCursorTargetRx2 1.5dB \
   interface ethernet-1/4 platform "7220 IXR-H5-64D" dry-run no-save json)
 python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["bus"]==19 and d["value"]==3' "$OUT"
+
+U_DRY=$(python3 -I "$CMIS_DIR/cmis.{ext}" uninstall --root "$T" --dry-run --json)
+python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["dry_run"] is True and len(d["removed_paths"]) >= 4' "$U_DRY"
 
 if [ -x /opt/srlinux/python/virtual-env/bin/python3 ]; then
   /opt/srlinux/python/virtual-env/bin/python3 - "$CMIS_DIR" "$T/etc/opt/srlinux/cli/plugins/cmis.py" "{fmt}" <<'PYEOF'
@@ -381,6 +385,13 @@ def build_distribution(
     app_bytes = app_yml.encode("utf-8")
     (appmgr_dir / "cmis_agent.yml").write_bytes(app_bytes)
     tar_entries.append(("etc/opt/srlinux/appmgr/cmis_agent.yml", app_bytes, 0o644))
+
+    uninstall_sh = (REPO_ROOT / "packaging/uninstall.sh").read_text(encoding="utf-8")
+    uninstall_sh = uninstall_sh.replace('INSTALL_PREFIX="/etc/opt/srlinux/cmis"', f'INSTALL_PREFIX="{install_prefix}"')
+    uninstall_bytes = uninstall_sh.encode("utf-8")
+    (cmis_dir / "uninstall.sh").write_bytes(uninstall_bytes)
+    os.chmod(cmis_dir / "uninstall.sh", 0o755)
+    tar_entries.append((f"{install_prefix.lstrip('/')}/uninstall.sh", uninstall_bytes, 0o755))
 
     tar_path = out_dir / "srl-cmis-dist.tar.gz"
     with tarfile.open(tar_path, "w:gz") as tf:

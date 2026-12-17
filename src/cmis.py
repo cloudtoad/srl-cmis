@@ -34,6 +34,8 @@ import json as _cms_json
 import os as _cms_os
 import re as _cms_re
 import shlex as _cms_shlex
+import shutil as _cms_shutil
+import signal as _cms_signal
 import socket as _cms_socket
 import subprocess as _cms_subprocess
 import sys as _cms_sys
@@ -3291,7 +3293,9 @@ def _cms_build_cli_parser() -> _cms_argparse.ArgumentParser:
         ),
     )
     ap.add_argument(
-        "page", nargs="?", help="CMIS page (name, 10h, 0x10, 16), 'list', 'info', 'show', 'pages', or 'shark'"
+        "page",
+        nargs="?",
+        help="CMIS page (name, 10h, 0x10, 16), 'list', 'info', 'show', 'pages', 'shark', or 'uninstall'",
     )
     ap.add_argument("field", nargs="?", help="CMIS field name or byte offset (0xa2, 162, 0xa2[7:4], 0x88-0x89)")
     ap.add_argument("value", nargs="?", help="Enum/unit name, hex/decimal value, 'info', 'values', or 'read'")
@@ -3330,6 +3334,435 @@ def _cms_build_cli_parser() -> _cms_argparse.ArgumentParser:
     return ap
 
 
+def _cms_discover_sr_cli_bin() -> str | None:
+    found = _cms_shutil.which("sr_cli")
+    if found:
+        return found
+    for cand in ("/usr/local/bin/sr_cli", "/opt/srlinux/bin/sr_cli", "/usr/bin/sr_cli"):
+        if _cms_os.path.isfile(cand) and _cms_os.access(cand, _cms_os.X_OK):
+            return cand
+    return None
+
+
+def _cms_ancestor_pids() -> set[int]:
+    anc: set[int] = set()
+    cur = _cms_os.getpid()
+    while cur > 1 and cur not in anc:
+        anc.add(cur)
+        try:
+            with open(f"/proc/{cur}/status", encoding="utf-8", errors="ignore") as fh:
+                ppid = 0
+                for line in fh:
+                    if line.startswith("PPid:"):
+                        ppid = int(line.split(":", 1)[1].strip())
+                        break
+            cur = ppid
+        except (OSError, ValueError):
+            break
+    return anc
+
+
+def _cms_find_agent_pids() -> list[int]:
+    excluded = _cms_ancestor_pids()
+    pids: list[int] = []
+    for entry in _cms_glob.glob("/proc/[0-9]*/cmdline"):
+        try:
+            pid = int(entry.split("/")[2])
+            if pid in excluded:
+                continue
+            with open(entry, "rb") as fh:
+                parts = [tok.decode("utf-8", errors="ignore") for tok in fh.read(4096).split(b"\x00") if tok]
+            if not parts:
+                continue
+            exe_base = _cms_os.path.basename(parts[0]).lower()
+            if exe_base.startswith("python") and any(
+                _cms_os.path.basename(arg) in ("cmis_ndk_agent.py", "cmis_ndk_agent.pyc") for arg in parts[1:]
+            ):
+                pids.append(pid)
+        except (OSError, ValueError):
+            continue
+    return sorted(pids)
+
+
+def _cms_terminate_stray_agent_pids(wait_sec: float = 1.5) -> list[int]:
+    killed: list[int] = []
+    for pid in _cms_find_agent_pids():
+        with _cms_contextlib.suppress(OSError):
+            _cms_os.kill(pid, _cms_signal.SIGTERM)
+            killed.append(pid)
+    if not killed:
+        return []
+    deadline = _cms_time.monotonic() + max(0.1, wait_sec)
+    while _cms_time.monotonic() < deadline:
+        if not _cms_find_agent_pids():
+            break
+        _cms_time.sleep(0.05)
+    return killed
+
+
+def _cms_uninstall(
+    *,
+    root: str = "/",
+    dry_run: bool = False,
+    keep_config: bool = False,
+    sr_cli_bin: str | None = "auto",
+) -> dict[str, _CmsAny]:
+    """Cleanly stop `cmis_agent`, remove committed CMIS config and installed files, and reload `app_mgr`."""
+    root_abs = _cms_os.path.abspath(root or "/")
+    is_live_root = root_abs == "/"
+    if not dry_run and is_live_root and hasattr(_cms_os, "geteuid") and _cms_os.geteuid() != 0:
+        raise _CmsError("uninstall requires root privileges in bash (run: sudo cmis uninstall)")
+
+    def _rpath(rel: str) -> str:
+        return _cms_os.path.join(root_abs, rel.lstrip("/"))
+
+    eff_sr_cli = (_cms_discover_sr_cli_bin() if is_live_root else None) if sr_cli_bin == "auto" else sr_cli_bin
+    steps: list[dict[str, _CmsAny]] = []
+    warnings: list[str] = []
+    config_cleaned = False
+    agent_stopped = False
+    app_mgr_reloaded = False
+
+    # 1. Remove any committed `/ interface * cmis` entries while srl_cmis.yang is still loaded
+    if keep_config:
+        steps.append({"step": "clean_config", "status": "skipped", "detail": "--keep-config specified"})
+    elif not eff_sr_cli:
+        steps.append({"step": "clean_config", "status": "skipped", "detail": "sr_cli not present"})
+    elif dry_run:
+        steps.append({
+            "step": "clean_config",
+            "status": "dry-run",
+            "command": f'{eff_sr_cli} -ed --timeout 15000 --post-command "commit now" -- "delete / interface * cmis *"',
+        })
+    else:
+        try:
+            probe = _cms_subprocess.run(
+                [eff_sr_cli, "-d", "--timeout", "10000", "--", "info flat interface * cmis *"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            has_cmis_cfg = probe.returncode == 0 and any(
+                ln.strip().startswith(("set / interface ", "/ interface "))
+                for ln in (probe.stdout or "").splitlines()
+            )
+            if has_cmis_cfg:
+                del_proc = _cms_subprocess.run(
+                    [
+                        eff_sr_cli,
+                        "-ed",
+                        "--timeout",
+                        "15000",
+                        "--post-command",
+                        "commit now",
+                        "--",
+                        "delete / interface * cmis *",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=25,
+                    check=False,
+                )
+                if del_proc.returncode == 0:
+                    config_cleaned = True
+                    steps.append({
+                        "step": "clean_config",
+                        "status": "removed",
+                        "detail": "Deleted committed '/ interface * cmis *' entries from running config",
+                    })
+                else:
+                    err_txt = (del_proc.stderr or del_proc.stdout or "").strip()
+                    warnings.append(f"Failed to delete '/ interface * cmis *' via sr_cli: {err_txt}")
+                    steps.append({"step": "clean_config", "status": "warning", "detail": err_txt})
+            else:
+                steps.append({
+                    "step": "clean_config",
+                    "status": "none",
+                    "detail": "No committed '/ interface * cmis *' configuration present",
+                })
+        except (OSError, _cms_subprocess.SubprocessError) as exc:
+            warnings.append(f"sr_cli config check failed: {exc}")
+            steps.append({"step": "clean_config", "status": "warning", "detail": str(exc)})
+
+    # 2. Gracefully stop cmis_agent via app_mgr (and terminate any standalone daemon processes)
+    if eff_sr_cli:
+        if dry_run:
+            steps.append({
+                "step": "stop_agent",
+                "status": "dry-run",
+                "command": f'{eff_sr_cli} -d --timeout 10000 -- "tools system app-management application cmis_agent stop"',
+            })
+        else:
+            try:
+                stop_proc = _cms_subprocess.run(
+                    [eff_sr_cli, "-d", "--timeout", "10000", "--", "tools system app-management application cmis_agent stop"],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                if stop_proc.returncode == 0:
+                    agent_stopped = True
+                    steps.append({"step": "stop_agent", "status": "stopped", "detail": "Stopped cmis_agent via app_mgr"})
+                else:
+                    steps.append({
+                        "step": "stop_agent",
+                        "status": "not-running",
+                        "detail": "cmis_agent was not active in app_mgr",
+                    })
+            except (OSError, _cms_subprocess.SubprocessError) as exc:
+                warnings.append(f"sr_cli stop cmis_agent failed: {exc}")
+                steps.append({"step": "stop_agent", "status": "warning", "detail": str(exc)})
+    else:
+        steps.append({"step": "stop_agent", "status": "skipped", "detail": "sr_cli not present"})
+
+    if is_live_root and not dry_run:
+        sock_p = _rpath(_CMS_WORKER_SOCK)
+        wait_deadline = _cms_time.monotonic() + 1.5
+        while _cms_time.monotonic() < wait_deadline and (
+            _cms_os.path.lexists(sock_p) or (agent_stopped and _cms_find_agent_pids())
+        ):
+            _cms_time.sleep(0.05)
+        stray_pids = _cms_terminate_stray_agent_pids()
+        if stray_pids:
+            agent_stopped = True
+            steps.append({
+                "step": "terminate_stray_agent",
+                "status": "stopped",
+                "pids": stray_pids,
+                "detail": f"Sent SIGTERM to standalone cmis_ndk_agent PID(s): {stray_pids}",
+            })
+
+    # 3. Defensively tear down any residual kernel tracefs instance
+    tracefs_cleaned: list[str] = []
+    for rel_tdir in ("/sys/kernel/tracing/instances/cmis_agent", "/sys/kernel/debug/tracing/instances/cmis_agent"):
+        tdir = _rpath(rel_tdir)
+        if _cms_os.path.isdir(tdir):
+            if dry_run:
+                tracefs_cleaned.append(tdir)
+            else:
+                for rel_ctl in ("tracing_on", "events/i2c/enable", "events/smbus/enable"):
+                    ctl_path = _cms_os.path.join(tdir, rel_ctl)
+                    if _cms_os.path.isfile(ctl_path):
+                        with _cms_contextlib.suppress(OSError):
+                            with open(ctl_path, "w", encoding="utf-8") as fh:
+                                fh.write("0\n")
+                with _cms_contextlib.suppress(OSError):
+                    _cms_os.rmdir(tdir)
+                if not _cms_os.path.exists(tdir):
+                    tracefs_cleaned.append(tdir)
+    if tracefs_cleaned:
+        steps.append({
+            "step": "cleanup_tracefs",
+            "status": "dry-run" if dry_run else "removed",
+            "paths": tracefs_cleaned,
+        })
+
+    # 4. Remove all installed files, __pycache__ entries, audit records, socket, and lock file
+    pyc_caches = sorted(_cms_glob.glob(_rpath("/etc/opt/srlinux/cli/plugins/__pycache__/cmis.*.pyc")))
+    candidate_paths = [
+        _rpath("/etc/opt/srlinux/appmgr/cmis_agent.yml"),
+        _rpath("/etc/opt/srlinux/cli/plugins/cmis.py"),
+        *pyc_caches,
+        _rpath("/etc/opt/srlinux/cli/plugins/cmis-05.2.schema.json"),
+        _rpath(_CMS_RECORD_DIR),
+        _rpath("/usr/local/bin/cmis"),
+        _rpath(_CMS_WORKER_SOCK),
+        _rpath(_CMS_LOCK_FILE),
+    ]
+    removed_paths: list[str] = []
+    absent_paths: list[str] = []
+    for p in candidate_paths:
+        if _cms_os.path.lexists(p):
+            if dry_run:
+                removed_paths.append(p)
+            else:
+                try:
+                    if _cms_os.path.isdir(p) and not _cms_os.path.islink(p):
+                        _cms_shutil.rmtree(p)
+                    else:
+                        _cms_os.unlink(p)
+                    removed_paths.append(p)
+                except OSError as exc:
+                    warnings.append(f"Failed to remove {p}: {exc}")
+        else:
+            absent_paths.append(p)
+
+    if not dry_run:
+        plugin_pycache = _rpath("/etc/opt/srlinux/cli/plugins/__pycache__")
+        if _cms_os.path.isdir(plugin_pycache):
+            with _cms_contextlib.suppress(OSError):
+                _cms_os.rmdir(plugin_pycache)
+
+    steps.append({
+        "step": "remove_files",
+        "status": "dry-run" if dry_run else "removed",
+        "removed_count": len(removed_paths),
+        "paths": list(removed_paths),
+    })
+
+    # 5. Reload app_mgr so SR Linux unregisters cmis_agent and unloads srl_cmis.yang
+    if eff_sr_cli:
+        if dry_run:
+            steps.append({
+                "step": "reload_app_mgr",
+                "status": "dry-run",
+                "command": f'{eff_sr_cli} -d --timeout 10000 -- "tools system app-management application app_mgr reload"',
+            })
+        else:
+            try:
+                rel_proc = _cms_subprocess.run(
+                    [eff_sr_cli, "-d", "--timeout", "10000", "--", "tools system app-management application app_mgr reload"],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                if rel_proc.returncode == 0:
+                    app_mgr_reloaded = True
+                    steps.append({
+                        "step": "reload_app_mgr",
+                        "status": "reloaded",
+                        "detail": "Reloaded app_mgr (unregistered cmis_agent and srl_cmis.yang)",
+                    })
+                    startup_cfg = _rpath("/etc/opt/srlinux/config.json")
+                    needs_startup_save = config_cleaned
+                    if not needs_startup_save and not keep_config and _cms_os.path.isfile(startup_cfg):
+                        with _cms_contextlib.suppress(OSError):
+                            with open(startup_cfg, encoding="utf-8", errors="ignore") as fh:
+                                raw_cfg = fh.read()
+                            needs_startup_save = ("srl_cmis" in raw_cfg) or ("cmis_agent" in raw_cfg)
+                    if needs_startup_save and not keep_config:
+                        for _attempt in range(8):
+                            save_proc = _cms_subprocess.run(
+                                [eff_sr_cli, "-d", "--timeout", "10000", "--", "tools system configuration save"],
+                                capture_output=True,
+                                text=True,
+                                timeout=15,
+                                check=False,
+                            )
+                            if save_proc.returncode == 0:
+                                steps.append({
+                                    "step": "save_startup_config",
+                                    "status": "saved",
+                                    "detail": "Updated /etc/opt/srlinux/config.json after YANG unload",
+                                })
+                                break
+                            out_comb = ((save_proc.stdout or "") + "\n" + (save_proc.stderr or "")).lower()
+                            if "yang reload" in out_comb:
+                                _cms_time.sleep(1.0)
+                                continue
+                            break
+                else:
+                    err_txt = (rel_proc.stderr or rel_proc.stdout or "").strip()
+                    warnings.append(f"app_mgr reload returned {rel_proc.returncode}: {err_txt}")
+                    steps.append({"step": "reload_app_mgr", "status": "warning", "detail": err_txt})
+            except (OSError, _cms_subprocess.SubprocessError) as exc:
+                warnings.append(f"sr_cli reload app_mgr failed: {exc}")
+                steps.append({"step": "reload_app_mgr", "status": "warning", "detail": str(exc)})
+    else:
+        steps.append({"step": "reload_app_mgr", "status": "skipped", "detail": "sr_cli not present"})
+
+    return {
+        "action": "uninstall",
+        "version": _CMS_VERSION,
+        "root": root_abs,
+        "dry_run": dry_run,
+        "keep_config": keep_config,
+        "config_cleaned": config_cleaned,
+        "agent_stopped": agent_stopped,
+        "app_mgr_reloaded": app_mgr_reloaded,
+        "removed_paths": removed_paths,
+        "absent_paths": absent_paths,
+        "steps": steps,
+        "warnings": warnings,
+    }
+
+
+def _cms_render_uninstall_report(res: dict[str, _CmsAny], as_json: bool = False) -> str:
+    if as_json:
+        return _cms_json.dumps(res, indent=2)
+    hdr = "srl-cmis Uninstall (DRY-RUN PREVIEW)" if res["dry_run"] else "srl-cmis Uninstall Complete"
+    lines = [f"{hdr} [root={res['root']}]"]
+    for st in res["steps"]:
+        name = st["step"]
+        status = st["status"]
+        if name == "remove_files":
+            verb = "Would remove" if res["dry_run"] else "Removed"
+            if res["removed_paths"]:
+                lines.append(f"  - {verb} {len(res['removed_paths'])} path(s):")
+                for p in res["removed_paths"]:
+                    lines.append(f"      {p}")
+            else:
+                lines.append("  - No installed srl-cmis files found (already clean)")
+        elif "command" in st:
+            lines.append(f"  - [{status}] {name}: {st['command']}")
+        elif "detail" in st:
+            lines.append(f"  - [{status}] {name}: {st['detail']}")
+        elif "paths" in st:
+            lines.append(f"  - [{status}] {name}: {', '.join(st['paths'])}")
+    for w in res.get("warnings", []):
+        lines.append(f"  ! warning: {w}")
+    if not res["dry_run"] and res["root"] == "/":
+        lines.append("Note: Open a new sr_cli session to clear the in-memory CLI plugin from any existing session.")
+    return "\n".join(lines)
+
+
+def _cms_extract_uninstall_argv(argv: list[str]) -> list[str] | None:
+    opts_with_arg = {
+        "-i", "--interface", "-b", "--bus", "--platform", "--cmis-rev",
+        "--bank", "--set", "--apply", "--mode", "--schema", "--root",
+    }
+    idx, n = 0, len(argv)
+    while idx < n:
+        tok = argv[idx]
+        if tok in opts_with_arg:
+            idx += 2 if idx + 1 < n else 1
+        elif tok.startswith("-"):
+            idx += 1
+        else:
+            if tok.lower() == "uninstall":
+                return argv[:idx] + argv[idx + 1 :]
+            return None
+    return None
+
+
+def _cms_uninstall_main(argv: list[str]) -> int:
+    norm: list[str] = []
+    kw_flags = {"dry-run": "--dry-run", "yes": "--yes", "keep-config": "--keep-config", "json": "--json"}
+    idx, n = 0, len(argv)
+    while idx < n:
+        tok, low = argv[idx], argv[idx].lower()
+        if low in kw_flags:
+            norm.append(kw_flags[low])
+            idx += 1
+        elif low == "root" and idx + 1 < n:
+            norm.extend(["--root", argv[idx + 1]])
+            idx += 2
+        else:
+            norm.append(tok)
+            idx += 1
+
+    ap = _cms_argparse.ArgumentParser(
+        prog="cmis uninstall",
+        description="Stop cmis_agent, clean committed CMIS config, remove installed srl-cmis files, and reload app_mgr.",
+    )
+    ap.add_argument("-n", "--dry-run", action="store_true", help="Preview uninstall steps without modifying the system")
+    ap.add_argument("-y", "--yes", action="store_true", help="Non-interactive confirmation flag (accepted for scripts)")
+    ap.add_argument("--keep-config", action="store_true", help="Skip deleting '/ interface * cmis *' via sr_cli")
+    ap.add_argument("--root", default="/", help="Target filesystem root directory (default: /)")
+    ap.add_argument("--json", action="store_true", help="Emit structured JSON report")
+    args = ap.parse_args(norm)
+    try:
+        res = _cms_uninstall(root=args.root, dry_run=args.dry_run, keep_config=args.keep_config)
+        print(_cms_render_uninstall_report(res, as_json=args.json))
+        return 0
+    except _CmsError as exc:
+        print(f"cmis: error: {exc}", file=_cms_sys.stderr)
+        return 2
+
+
 def _cms_main(argv: list[str]) -> int:
     if argv and argv[0].lower() in ("shark", "i2cshark", "monitor", "sniff"):
         here = _cms_os.path.dirname(_cms_os.path.abspath(__file__))
@@ -3337,6 +3770,10 @@ def _cms_main(argv: list[str]) -> int:
             _cms_sys.path.insert(0, here)
         import i2cshark as _cms_shark_mod
         return _cms_shark_mod.main(list(argv[1:]))
+
+    uninstall_argv = _cms_extract_uninstall_argv(argv)
+    if uninstall_argv is not None:
+        return _cms_uninstall_main(uninstall_argv)
 
     ap = _cms_build_cli_parser()
     norm_argv = _cms_normalize_cli_argv(argv)
@@ -3609,6 +4046,20 @@ if _CmsToolsPlugin is not None and globals().get("__name__") != "__main__":
         syn.add_boolean_argument("json", help="Format CMIS info as JSON")
         return syn
 
+    def _cms_cli_entry_script() -> str:
+        co_fn = _cms_cli_callback.__code__.co_filename
+        if co_fn and _cms_os.path.isfile(co_fn):
+            return co_fn
+        for cand in (
+            "/etc/opt/srlinux/cmis/cmis.pyc",
+            "/etc/opt/srlinux/cmis/cmis.py",
+            str(globals().get("__file__") or ""),
+            "/etc/opt/srlinux/cli/plugins/cmis.py",
+        ):
+            if cand and _cms_os.path.isfile(cand):
+                return cand
+        return co_fn
+
     def _cms_cli_callback(state: _CmsAny, output: _CmsAny, arguments: _CmsAny, **_kwargs: _CmsAny) -> _CmsAny:
         ctx_if = _cms_extract_context_interface(state, arguments)
         ifname = ctx_if or "ethernet-1/1"
@@ -3616,8 +4067,15 @@ if _CmsToolsPlugin is not None and globals().get("__name__") != "__main__":
         field_val = arguments.get("field")
         val_val = arguments.get("value")
         is_list_cmd = str(page_val).lower() in ("list", "inventory", "scan")
+        entry_script = _cms_cli_entry_script()
+        if str(page_val).lower() == "uninstall":
+            u_cmd = [_CMS_PYTHON, "-I", entry_script, "uninstall"]
+            for bool_flag in ("dry-run", "json"):
+                if arguments.get(bool_flag):
+                    u_cmd.append(f"--{bool_flag}")
+            return _cms_child_process.run(u_cmd, output=_CmsCliOutput(output))
 
-        cmd = [_CMS_PYTHON, "-I", _cms_cli_callback.__code__.co_filename, str(page_val)]
+        cmd = [_CMS_PYTHON, "-I", entry_script, str(page_val)]
         if is_list_cmd:
             if field_val and str(field_val).lower() not in ("list", "inventory", "scan"):
                 cmd.append(str(field_val))
@@ -3658,7 +4116,7 @@ if _CmsToolsPlugin is not None and globals().get("__name__") != "__main__":
         dec_val = arguments.get("decode") or ""
         is_list_cmd = str(page_val).lower() in ("list", "inventory", "scan")
 
-        cmd = [_CMS_PYTHON, "-I", _cms_info_cli_callback.__code__.co_filename]
+        cmd = [_CMS_PYTHON, "-I", _cms_cli_entry_script()]
         if is_list_cmd:
             cmd.append("list")
             if ctx_if and ctx_if not in ("auto", "*"):
@@ -3786,6 +4244,7 @@ if globals().get("__name__") == "cmis":
     collect_transceiver_inventory = _cms_collect_transceiver_inventory
     render_inventory_report = _cms_render_inventory_report
     normalize_cage_ifname = _cms_normalize_cage_ifname
+    uninstall = _cms_uninstall
     __all__ = [
         "VERSION", "CHIP_ADDR", "WORKER_SOCK", "NON_CMIS_SFF8024_IDS", "CMIS_SFF8024_IDS",
         "CmisError", "CmisUnsupportedError", "CmisNotPresentError", "CmisBusyError",
@@ -3795,7 +4254,7 @@ if globals().get("__name__") == "cmis":
         "resolve_effective_mode", "hw_device_exists", "save_record",
         "fields_at_bytes", "decode_byte_subfields", "decode_single_field_int",
         "fetch_gnmi_transceivers", "collect_transceiver_inventory", "render_inventory_report",
-        "normalize_cage_ifname",
+        "normalize_cage_ifname", "uninstall",
     ]
 
 

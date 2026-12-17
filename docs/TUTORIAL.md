@@ -111,7 +111,7 @@ sudo sr_cli "tools system app-management application app_mgr reload"
 
 That archive installs:
 
-- `/etc/opt/srlinux/cmis/{cmis.pyc,i2cshark.pyc,cmis_ndk_agent.pyc}`
+- `/etc/opt/srlinux/cmis/{cmis.pyc,i2cshark.pyc,cmis_ndk_agent.pyc,uninstall.sh}`
 - `/etc/opt/srlinux/cmis/yang/srl_cmis.yang`
 - `/etc/opt/srlinux/cli/plugins/cmis.py`
 - `/etc/opt/srlinux/appmgr/cmis_agent.yml`
@@ -145,3 +145,17 @@ A:leaf1# info from state interface ethernet-1/1 cmis-state *
 ```bash
 sudo cmis shark -i ethernet-1/1 -d 65 -w /tmp/cmis.pcap
 ```
+
+### Uninstalling from a Switch
+
+To cleanly remove `srl-cmis` and return the switch to stock SR Linux, run `cmis uninstall` from `bash`:
+
+```bash
+# Preview every removal step without touching config, daemons, or files
+cmis uninstall --dry-run
+
+# Delete any committed `/ interface * cmis *` config, stop cmis_agent, remove files, and reload app_mgr
+sudo cmis uninstall
+```
+
+`/etc/opt/srlinux/cmis/uninstall.sh` is also bundled as a pure-POSIX shell fallback (useful across NOS upgrades where the target Python bytecode version changed).

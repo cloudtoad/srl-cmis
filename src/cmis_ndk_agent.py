@@ -458,6 +458,12 @@ class DdmPhaseTracker:
         if self.tracefs_instance_dir == inst_dir:
             self.tracefs_instance_dir = None
 
+    def stop(self) -> None:
+        if self._tracefs_thread is not None and self._tracefs_thread.is_alive():
+            self._tracefs_thread.join(timeout=1.0)
+        if self.tracefs_instance_dir:
+            self._cleanup_tracefs_instance(self.tracefs_instance_dir)
+
     def _tracefs_watch_loop(self, inst_dir: str, stop_evt: threading.Event) -> None:
         import select
 
@@ -1484,10 +1490,14 @@ def run_agent() -> int:
     schema = cmis.load_schema()
     stop_evt = threading.Event()
     hotswap_wake_evt = threading.Event()
+    active_streams: list[Any] = []
 
     def _sig_handler(_signum: int, _frame: Any) -> None:
         stop_evt.set()
         hotswap_wake_evt.set()
+        for stream_call in list(active_streams):
+            with contextlib.suppress(Exception):
+                stream_call.cancel()
 
     signal.signal(signal.SIGTERM, _sig_handler)
     signal.signal(signal.SIGINT, _sig_handler)
@@ -1538,8 +1548,13 @@ def run_agent() -> int:
         threading.Thread(target=_hotswap_watcher_loop, name="cmis-hotswap-watcher", daemon=True).start()
 
         stream_req = sdk_service_pb2.NotificationStreamRequest(stream_id=stream_id)
+        stream_call = notif_stub.NotificationStream(stream_req, metadata=metadata)
+        active_streams.append(stream_call)
         try:
-            for stream_resp in notif_stub.NotificationStream(stream_req, metadata=metadata):
+            if stop_evt.is_set():
+                with contextlib.suppress(Exception):
+                    stream_call.cancel()
+            for stream_resp in stream_call:
                 if stop_evt.is_set():
                     break
                 for notif in stream_resp.notifications:
@@ -1549,12 +1564,17 @@ def run_agent() -> int:
                 LOG.exception("NotificationStream terminated: %s", exc)
                 return 1
         finally:
+            active_streams.clear()
             with contextlib.suppress(Exception):
                 sdk_stub.AgentUnRegister(sdk_service_pb2.AgentRegistrationRequest(), metadata=metadata, timeout=2)
+            with contextlib.suppress(Exception):
+                _channel.close()
         return 0
     finally:
+        stop_evt.set()
         sock_srv.stop()
         worker.stop()
+        ddm_tracker.stop()
 
 
 if __name__ == "__main__":
